@@ -16,6 +16,9 @@ const ROOT = join(import.meta.dirname, '../..')
 const SRC = readFileSync(join(ROOT, 'src/llm-adapter.ts'), 'utf8')
   .replace(/(^|[^:])\/\/[^\n]*/g, (_, p: string) => p)
   .replace(/\/\*[\s\S]*?\*\//g, '')
+const INDEX = readFileSync(join(ROOT, 'src/index.ts'), 'utf8')
+  .replace(/(^|[^:])\/\/[^\n]*/g, (_, p: string) => p)
+  .replace(/\/\*[\s\S]*?\*\//g, '')
 
 describe('★★★ CodeArtsAdapter 选号 sessionId 回退', () => {
   it('★★★ 三处 resolveCredential 调用都带 `?? this.sessionId`', () => {
@@ -41,5 +44,25 @@ describe('★★★ CodeArtsAdapter 选号 sessionId 回退', () => {
       body,
       '★★ 裸传 undefined 会让游标永远写不进去（本次缺陷）',
     ).not.toMatch(/resolveCredential\(options\.model, options\.sessionId\)/)
+  })
+})
+
+describe('★★★ 八档选号入口不得只挂在「锁定永久积分」上', () => {
+  it('★★★ 未锁定但开关开也必须进入八档选号', () => {
+    /**
+     * 真根因（2026-12-07 截图）：codearts 未锁定，原先只有
+     * `if (pool.permanentLocked('codearts'))` 才进 pickBuddyAccount，
+     * 所以循环开关、最高积分、游标全是死代码。
+     */
+    expect(INDEX).toContain('const codeartsUseTieredSelection = pool.permanentLocked')
+    expect(INDEX).toMatch(/codeartsUseTieredSelection[\s\S]{0,140}sameTierRoundRobin\?\.\('codearts'\) === true/)
+    expect(INDEX, '★★ 未锁定时必须允许永久档').toContain('allowPermanent: !pool.permanentLocked')
+  })
+
+  it('★★★ 未锁定时八档失败必须回落普通选号，不得抛 lockedError', () => {
+    const at = INDEX.indexOf('if (picked.kind === \'account\')')
+    expect(at).toBeGreaterThan(0)
+    const body = INDEX.slice(at, at + 900)
+    expect(body, '★★ 只有锁定态才允许抛 lockedError').toContain('pool.permanentLocked')
   })
 })

@@ -1835,7 +1835,19 @@ export function apply(ctx: Context): void {
         undefined,
         rotationStartId,
       )
-      if (pool.permanentLocked('codearts')) {
+      /**
+       * ★★★ **锁定态 OR 开了「同档次内循环请求」都必须走八档选号**（2026-12-07 用户报障）。
+       *
+       * 改前条件只有 `permanentLocked('codearts')`：
+       * codearts **未锁定**时永远走上面的普通 `getAvailableAccount`，
+       * 循环开关、highestCreditFirst、游标读取/推进全部成为死代码。
+       * 这就是「开关开了但仍固定位次 1」的根因（与 officeace 的锁定态缺陷方向相反）。
+       *
+       * ⚠️ 未锁定 + 开关关闭 ⇒ 仍走原路径（零回归）。
+       */
+      const codeartsUseTieredSelection = pool.permanentLocked('codearts')
+        || pool.sameTierRoundRobin?.('codearts') === true
+      if (codeartsUseTieredSelection) {
         /**
          * ⚠️ **候选必须自己构造**：`AccountPool.candidateAccounts` 是 private，
          *   而 `credential-resolver` 的 `candidatesOf` 也是模块内私有函数。
@@ -1854,7 +1866,12 @@ export function apply(ctx: Context): void {
           codeartsBalanceSelector,
           candidates,
           {
-            allowPermanent: false,
+            /**
+             * ⚠️ **未锁定时必须允许永久档**（2026-12-07）。
+             * 原值恒 false 是锁定语义；现在未锁定但开关开也会进这里，
+             * 若仍 false 会把长期/永久账号全部误判不可用。
+             */
+            allowPermanent: !pool.permanentLocked('codearts'),
             resolveCredential: async (refName) => {
               const resolved = await ctx.credentials.resolve(credentialRef(refName))
               if (!resolved) return undefined
@@ -1912,11 +1929,24 @@ export function apply(ctx: Context): void {
          * `ProviderAccountEntry` ⇒ 必须回池查一次，否则下游
          * `setActiveAccount` 与 `return available?.credential` 拿不到 entry。
          */
-        if (picked.kind !== 'account') throw codeartsLockedError()(picked.reason)
-        const entry = pool.listAccountsByProvider('codearts')
-          .find((a) => a.id === picked.account.id)
-        if (entry === undefined) throw codeartsLockedError()({ kind: 'no-candidates' })
-        available = { entry, credential: picked.credential }
+        /**
+         * ⚠️ **未锁定时八档选号失败要回落普通选号**（2026-12-07）。
+         *
+         * 锁定态：失败必须抛 `lockedError`，绝不误烧永久积分（原语义）。
+         * 未锁定 + 开关开：余额查询失败/无可用档时，保留上面
+         * `getAvailableAccount` 的结果，不能因为开了循环就把渠道打挂。
+         */
+        if (picked.kind === 'account') {
+          const entry = pool.listAccountsByProvider('codearts')
+            .find((a) => a.id === picked.account.id)
+          if (entry !== undefined) {
+            available = { entry, credential: picked.credential }
+          } else if (pool.permanentLocked('codearts')) {
+            throw codeartsLockedError()({ kind: 'no-candidates' })
+          }
+        } else if (pool.permanentLocked('codearts')) {
+          throw codeartsLockedError()(picked.reason)
+        }
       }
       /**
        * ★★★ **记下「本会话实际在用哪个号」**（2026-11-26 上游审计第二轮第 5 条修复）。
