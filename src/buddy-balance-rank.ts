@@ -642,6 +642,14 @@ export interface BuddyTierOptions {
    */
   roundRobinCursorId?: string
   /**
+   * ★★★ **从当前档积分最高开始**（2026-12-07 用户要求）。
+   *
+   * 只在 `sameTierRoundRobin === true`、没有显式起点、且**游标为空**时生效：
+   * 首次按当前档积分降序选最高者，之后仍按游标在同档循环。
+   * ⚠️ 缺省 `undefined` = 关闭，与加这个功能之前逐字节相同。
+   */
+  highestCreditFirst?: boolean
+  /**
    * 「轮换起点」：本会话指定的起始账号 id（`undefined` = 默认起点）。
    *
    * 语义：**只把轮换的起点挪到该账号**，不改任何档位/可用性判据。
@@ -1391,6 +1399,89 @@ export function rotateWithinTopTier<T extends BuddyAccountBalance>(
   const out: T[] = []
   for (const bucket of groups.values()) out.push(...bucket)
   return out
+}
+
+/**
+ * ★★★ **取账号在「当前档次」内的那类积分**（2026-12-07 用户要求）。
+ *
+ * ## 为什么不能直接比 `expiringBalance + longTerm + permanent`（总积分）
+ *
+ * 用户明确：「按照同档次内，当前档次」—— 只比**当前档的那一类**：
+ *
+ * | 八档 rank | 比较的量 | 理由 |
+ * |---|---|---|
+ * | `[0,*]` 临期 | `imminentBalance` | 当前档就是临期，长期/永久不属于它 |
+ * | `[1,*]` 短期 | `expiringBalance - imminentBalance` | `expiring` 是母量（含临期），必须减掉子量才是纯短期 |
+ * | `[2,0/1]` 长期一/二档 | `longTermBalance` | 长期一/二档比较的都是长期积分 |
+ * | `[2,2]` 永久 | `permanentBalance` | 无到期日期的真·永久积分 |
+ * | `[3,*]` 不可用 | 0 | 不参与比较 |
+ *
+ * ⚠️ 这个函数必须与 `buddyTierRank` **同源**：先用同一个 rank 判档，再取对应桶；
+ * 若各自写判据，会出现「按 A 档排序、却拿 B 桶比分」的漂移。
+ */
+export function buddyTierCreditOf(
+  account: BuddyAccountBalance,
+  options: BuddyTierOptions = {},
+): number {
+  const rank = buddyTierRank(account, options)
+  switch (rank[0]) {
+    case BUDDY_BALANCE_TIER.imminent:
+      return positiveOrZero(account.imminentBalance)
+    case BUDDY_BALANCE_TIER.expiring:
+      return Math.max(0, positiveOrZero(account.expiringBalance) - positiveOrZero(account.imminentBalance))
+    case BUDDY_BALANCE_TIER.permanent:
+      return rank[1] === 2
+        ? positiveOrZero(account.permanentBalance)
+        : positiveOrZero(account.longTermBalance)
+    default:
+      return 0
+  }
+}
+
+/**
+ * ★★★ **「从积分最高开始」：只把当前最高可用档按该档积分降序排一次**（2026-12-07）。
+ *
+ * ## 语义
+ *
+ * 只在「同档次内循环请求 + 本开关」开启、无显式起点、且**游标为空**时调用：
+ * 首次从当前档积分最高的账号起步，之后游标正常推进，仍按同档循环。
+ *
+ * ## 三条硬约束（与 rotateWithinTopTier 一致）
+ *
+ * 1. **档次优先不变**：只重排最高可用档，其它档一个字节都不动；
+ * 2. **稳定排序**：同分账号保持原有手动顺序（`index` 兜底）；
+ * 3. **不修改入参**：返回新数组。
+ *
+ * ⚠️ **不要写成「每次选当前最高」**：那是另一种语义（永远不换号），
+ *    用户明确要的是「首次最高、之后循环」。
+ * ⚠️ 最高档只有 1 个账号 / 全部不可用 ⇒ 原样返回（不抛错）。
+ */
+export function rankTopTierByCreditDesc<T extends BuddyAccountBalance>(
+  ranked: readonly T[],
+  options: BuddyTierOptions = {},
+): T[] {
+  const copy = [...ranked]
+  if (copy.length <= 1) return copy
+  /** 与 rotateWithinTopTier 同判据：找第一个含可用账号的组。 */
+  let topRank: BuddyTierRank | undefined
+  for (const account of copy) {
+    const rank = buddyTierRank(account, options)
+    if (buddyTierUsable(rank[0])) { topRank = rank; break }
+  }
+  if (topRank === undefined) return copy
+  /** 排序保证同档相邻 ⇒ 取连续前缀即可。 */
+  const group: Array<{ account: T; index: number }> = []
+  for (let i = 0; i < copy.length; i += 1) {
+    const rank = buddyTierRank(copy[i]!, options)
+    if (rank[0] !== topRank[0] || rank[1] !== topRank[1]) break
+    group.push({ account: copy[i]!, index: i })
+  }
+  if (group.length <= 1) return copy
+  group.sort((a, b) =>
+    buddyTierCreditOf(b.account, options) - buddyTierCreditOf(a.account, options)
+    || a.index - b.index,
+  )
+  return [...group.map((x) => x.account), ...copy.slice(group.length)]
 }
 
 /**

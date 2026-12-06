@@ -586,6 +586,13 @@ export function isWindowDirty(input) {
    */
   const normRoundRobin = (v) => v === true
   if (normRoundRobin(saved.sameTierRoundRobin) !== normRoundRobin(src.draftRoundRobin)) return true
+  /**
+   * ★★★ **从当前档积分最高开始**（2026-12-07 用户要求）。
+   * 与主开关同款归一化：undefined（老数据）与 false 对用户同一件事（关）。
+   * 漏了它 ⇒ 只拨子开关时保存按钮不亮。
+   */
+  const normHighestFirst = (v) => v === true
+  if (normHighestFirst(saved.highestCreditFirst) !== normHighestFirst(src.draftHighestFirst)) return true
   const subDraft = src.subDraft
   if (subDraft === null || typeof subDraft !== 'object') return false
   const savedSub = saved.subagent

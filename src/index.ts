@@ -1875,6 +1875,12 @@ export function apply(ctx: Context): void {
               && rotationStartId === undefined
               ? { sameTierRoundRobin: true }
               : {}),
+            /** ★ 从当前档积分最高开始（2026-12-07）：与主开关同判据。 */
+            ...(pool.sameTierRoundRobin?.('codearts') === true
+              && rotationStartId === undefined
+              && pool.highestCreditFirst?.('codearts') === true
+              ? { highestCreditFirst: true }
+              : {}),
             ...(() => {
               if (pool.sameTierRoundRobin?.('codearts') !== true) return {}
               if (rotationStartId !== undefined) return {}
@@ -6244,6 +6250,12 @@ export function apply(ctx: Context): void {
           && effectiveRotationStartId === undefined
           ? { sameTierRoundRobin: true }
           : {}),
+        /** ★ 从当前档积分最高开始（2026-12-07）：只在主开关生效时透传。 */
+        ...(pool.sameTierRoundRobin?.(QWENWORK_INTL.id) === true
+          && effectiveRotationStartId === undefined
+          && pool.highestCreditFirst?.(QWENWORK_INTL.id) === true
+          ? { highestCreditFirst: true }
+          : {}),
         ...(() => {
           if (pool.sameTierRoundRobin?.(QWENWORK_INTL.id) !== true) return {}
           if (effectiveRotationStartId !== undefined) return {}
@@ -7696,6 +7708,12 @@ const zcodeAdapter = registerZcodeLlm(ctx, {
         ...(pool.sameTierRoundRobin?.(OFFICEACE.id) === true
           && rotationStartId === undefined
           ? { sameTierRoundRobin: true }
+          : {}),
+        /** ★ 从当前档积分最高开始（2026-12-07）：未锁定与锁定路径共用此入参。 */
+        ...(pool.sameTierRoundRobin?.(OFFICEACE.id) === true
+          && rotationStartId === undefined
+          && pool.highestCreditFirst?.(OFFICEACE.id) === true
+          ? { highestCreditFirst: true }
           : {}),
         ...(() => {
           if (pool.sameTierRoundRobin?.(OFFICEACE.id) !== true) return {}

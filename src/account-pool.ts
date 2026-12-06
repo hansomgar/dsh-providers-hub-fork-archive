@@ -1522,6 +1522,8 @@ export class AccountPool {
      * ⚠️ 判据用 `typeof === 'boolean'`：脏数据（`1` / `'true'`）不得被当成开启。
      */
     const sameTierRoundRobin = setting?.sameTierRoundRobin
+    /** ★ 从当前档积分最高开始（2026-12-07）：与主开关同款三态。 */
+    const highestCreditFirst = setting?.highestCreditFirst
     const isNonNeg = (v: unknown): v is number =>
       typeof v === 'number' && Number.isFinite(v) && v >= 0
     const validWindow = isNonNeg(windowDays)
@@ -1530,6 +1532,7 @@ export class AccountPool {
     const validExpiringFloor = isNonNeg(expiringFloor)
     const validLongTermFloor = isNonNeg(longTermFloor)
     const validRoundRobin = typeof sameTierRoundRobin === 'boolean'
+    const validHighestFirst = typeof highestCreditFirst === 'boolean'
     /**
      * ⚠️ **本次载荷是否提到任何一个字段**。
      *
@@ -1556,6 +1559,8 @@ export class AccountPool {
       || validImminentFloor || validExpiringFloor || validLongTermFloor
       /** ★ 布尔字段（2026-12-06）：漏了它 ⇒ 「只拨开关」被判成「恢复默认」⇒ 开关存不进去。 */
       || validRoundRobin
+      /** ★ 从最高积分开始（2026-12-07）：同一条纪律，「只拨子开关」也必须能保存。 */
+      || validHighestFirst
     const next: CreditWindowMap = { ...this.creditWindowCache }
     /**
      * ⚠️⚠️ **必须保留 `subagent`**（2026-11-24 用户报障，真缺陷）。
@@ -1636,6 +1641,15 @@ export class AccountPool {
               ? { sameTierRoundRobin: existing.sameTierRoundRobin }
               : {}),
         /**
+         * ★ 从最高积分开始（2026-12-07）：布尔字段不能复用 `keep` 的 isNonNeg 判据
+         *（否则 false 会被当「不合法」而继承旧 true ⇒ 永远关不掉）。
+         */
+        ...validHighestFirst
+          ? { highestCreditFirst }
+          : (typeof existing?.highestCreditFirst === 'boolean'
+              ? { highestCreditFirst: existing.highestCreditFirst }
+              : {}),
+        /**
          * ⚠️ **必须带上 `subagent`**（与上面同一个「整体替换」陷阱）。
          *
          * 漏这一行 ⇒ 任何一次「只改窗口天数」的保存都会静默抹掉子代理设置
@@ -1681,6 +1695,18 @@ export class AccountPool {
   }
 
   /**
+   * ★★★ **该渠道是否开了「从当前档积分最高开始」**（2026-12-07）。
+   *
+   * ⚠️ 每次现读，不缓存（与 `sameTierRoundRobin` 同款）：保存后立即生效。
+   * ⚠️ 判据严格 `=== true`：脏数据不得静默改变选号起点。
+   */
+  highestCreditFirst(provider: string): boolean {
+    this.ensureLoaded()
+    if (provider.length === 0) return false
+    return this.creditWindowCache[provider]?.highestCreditFirst === true
+  }
+
+  /**
    * 写子代理设置（`undefined` = 清除）。
    *
    * ⚠️ **合并语义**：只传 `subagent` 时**不动** `windowDays` / `imminentDays`。
@@ -1714,18 +1740,21 @@ export class AccountPool {
         ...(current.longTermFloor === undefined ? {} : { longTermFloor: current.longTermFloor }),
         /** ★ 同档次内循环请求（2026-12-06）：**同样必须保留**（漏了会被清子代理连带抹掉）。 */
         ...(current.sameTierRoundRobin === undefined ? {} : { sameTierRoundRobin: current.sameTierRoundRobin }),
+        /** ★ 从最高积分开始（2026-12-07）：清子代理时也必须保留。 */
+        ...(current.highestCreditFirst === undefined ? {} : { highestCreditFirst: current.highestCreditFirst }),
       }
       /**
        * ⚠️ 去掉 subagent 后若**只剩空对象**，整条删键
        *（否则会留下一个永不消费的噪音 provider 键）。
        *
-       * ⚠️ **六个字段全缺席才算空** —— 只配了任一个阈值、或**只开了循环开关**的
-       * provider 不能在这里被删掉（`longTermFloor` 与 `sameTierRoundRobin`
-       * 尤其容易漏，它们可与窗口天数完全无关）。
+       * ⚠️ **七个字段全缺席才算空** —— 只配了任一个阈值、或只开了循环/最高积分开关的
+       * provider 不能在这里被删掉（`longTermFloor` 与两个布尔开关尤其容易漏，
+       * 它们可与窗口天数完全无关）。
        */
       if (rest.windowDays === undefined && rest.imminentDays === undefined
         && rest.imminentFloor === undefined && rest.expiringFloor === undefined
-        && rest.longTermFloor === undefined && rest.sameTierRoundRobin === undefined) {
+        && rest.longTermFloor === undefined && rest.sameTierRoundRobin === undefined
+        && rest.highestCreditFirst === undefined) {
         delete next[provider]
       } else {
         next[provider] = rest

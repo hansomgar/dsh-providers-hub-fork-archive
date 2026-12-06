@@ -351,6 +351,15 @@ export function CreditWindowModal(props) {
    */
   const [draftRoundRobin, setDraftRoundRobin] = React.useState(false)
   /**
+   * ★★★ **从当前档积分最高开始**（2026-12-07 用户要求）。
+   *
+   * 位置：主开关「同档次内循环请求」**右边**。主开关关闭时它置灰不可点。
+   * 语义：只在循环开启 + 起点默认 + 首次请求（游标为空）时，选该档积分最高者；
+   * 后续仍按游标循环。
+   * ⚠️ 缺省 false = 现状（零回归）。
+   */
+  const [draftHighestFirst, setDraftHighestFirst] = React.useState(false)
+  /**
    * ★ 子代理设置草稿（2026-11-23）。
    *
    * ⚠️ `null` = 还没加载 / 无子代理设置 ⇒ 编辑区按默认值（follow）预填。
@@ -529,6 +538,8 @@ export function CreditWindowModal(props) {
          *（与 imminentFloor 的 D2 缺陷同型）。
          */
         setDraftRoundRobin(res.sameTierRoundRobin === true)
+        /** ★ 子开关回填（2026-12-07）：漏了会显示成未勾选。 */
+        setDraftHighestFirst(res.highestCreditFirst === true)
         /**
          * ★ 子代理设置（2026-11-23）。
          *
@@ -694,6 +705,8 @@ export function CreditWindowModal(props) {
     draftLongTermFloor,
     /** ★ 同档次内循环请求（2026-12-06）：同一理由，漏了它保存按钮不亮。 */
     draftRoundRobin,
+    /** ★ 从当前档积分最高开始（2026-12-07）：漏了它保存按钮不亮。 */
+    draftHighestFirst,
   })
 
   const onSave = async () => {
@@ -787,6 +800,14 @@ export function CreditWindowModal(props) {
         payload.sameTierRoundRobin = draftRoundRobin
       }
       /**
+       * ★ **从当前档积分最高开始**（2026-12-07）：与主开关同款「只传改动」。
+       * 即使主开关当前未开也允许保存它（服务端只在主开关生效时才消费）。
+       */
+      if (supportsSameTierRoundRobin(provider)
+        && draftHighestFirst !== (saved?.highestCreditFirst === true)) {
+        payload.highestCreditFirst = draftHighestFirst
+      }
+      /**
        * ★ **子代理设置**（2026-11-23）。
        *
        * ⚠️ 只在校验通过时带上；校验失败**不阻断**窗口天数的保存 ——
@@ -821,6 +842,8 @@ export function CreditWindowModal(props) {
         && payload.longTermFloor === undefined
         /** ★ 循环开关（2026-12-06）：漏了它 ⇒「只改开关」被判成无改动 ⇒ 保存按钮不亮。 */
         && payload.sameTierRoundRobin === undefined
+        /** ★ 子开关（2026-12-07）：漏了它 ⇒「只改最高积分起点」被判成无改动。 */
+        && payload.highestCreditFirst === undefined
         && !lockChanged) {
         // 没有任何真正的改动 ⇒ 不发请求（发出去会命中「两个都不传 ⇒ 删键」）。
         onClose()
@@ -836,6 +859,7 @@ export function CreditWindowModal(props) {
         || payload.imminentFloor !== undefined || payload.expiringFloor !== undefined
         || payload.longTermFloor !== undefined
         || payload.sameTierRoundRobin !== undefined
+        || payload.highestCreditFirst !== undefined
       let res
       if (hasWindowFields) {
         // ⚠️ `rpcCall` 成功即返回 value、失败即抛错（见 load effect 的注释）。
@@ -1254,6 +1278,8 @@ export function CreditWindowModal(props) {
            */
           supportsSameTierRoundRobin(provider)
             ? React.createElement('div', { className: 'dim-jh-windowField dim-jh-windowField--switch' },
+              /** 主开关 + 右侧子开关同一行；下方提示条仍在整行之外。 */
+              React.createElement('div', { className: 'dim-jh-switchMainRow' },
               React.createElement('label', {
                 className: 'dim-jh-switchRow',
                 'data-on': draftRoundRobin ? 'true' : 'false',
@@ -1302,6 +1328,29 @@ export function CreditWindowModal(props) {
                     ? null
                     : React.createElement('span', { className: 'dim-jh-switchHint dim-jh-switchHint--warn' },
                       '⚠️ 本供应商账号间不共享推理缓存，开启后可能降低缓存命中率、首字变慢。')),
+              ),
+              /**
+               * ★★★ **右侧子开关「从积分最高开始」**（2026-12-07 用户要求）。
+               *
+               * 只在主开关已勾选时可点；主开关关闭时置灰并提示先开主开关。
+               * 语义：主开关开 + 起点默认 + 首次请求（游标为空）时，
+               * 从当前档积分最高的账号起步；后续仍按同档循环。
+               */
+              React.createElement('label', {
+                className: 'dim-jh-highestFirst',
+                'data-disabled': draftRoundRobin ? 'false' : 'true',
+                title: draftRoundRobin
+                  ? '首次从当前档积分最高的账号开始，之后仍按同档循环。'
+                  : '先开启「同档次内循环请求」。',
+              },
+                React.createElement('input', {
+                  type: 'checkbox',
+                  checked: draftHighestFirst,
+                  disabled: !draftRoundRobin || busy,
+                  onChange: (event) => setDraftHighestFirst(event.target.checked === true),
+                }),
+                React.createElement('span', null, '从积分最高开始'),
+              ),
               ),
               /**
                * ★★★ **下方提示条按「缓存是否共享」分绿/红两套**（2026-12-06 用户要求）。

@@ -74,6 +74,8 @@ const CREDIT_WINDOW_FIELDS: ReadonlyArray<readonly [field: string, local: string
   ['expiringFloor', 'validExpiringFloor'],
   ['longTermFloor', 'validLongTermFloor'],
   ['sameTierRoundRobin', 'validRoundRobin'],
+  /** ★ 从当前档积分最高开始（2026-12-07）：同类布尔字段，三处判据都必须覆盖。 */
+  ['highestCreditFirst', 'validHighestFirst'],
 ]
 
 describe('★★★ 判据完整性：`anyFieldPresent` 必须覆盖每个字段', () => {

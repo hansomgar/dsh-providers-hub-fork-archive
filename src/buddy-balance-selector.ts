@@ -50,6 +50,7 @@ import {
   resolveImminentWindowMs,
   rotateFromPreferred,
   rotateWithinTopTier,
+  rankTopTierByCreditDesc,
   splitBuddyCreditsByExpiry,
   type BuddyAccountBalance,
   type BuddyBalanceTier,
@@ -961,9 +962,23 @@ export class BuddyBalanceSelector<
     const roundRobinOn = opts.sameTierRoundRobin === true
       && (opts.rotationStartId === undefined || opts.rotationStartId.length === 0)
     const cursorId = roundRobinOn ? opts.roundRobinCursorId : undefined
-    const ranked = roundRobinOn && cursorId !== undefined && cursorId.length > 0
-      ? rotateWithinTopTier(rankedBase, opts, cursorId)
-      : rankedBase
+    /**
+     * ★★★ **「从当前档积分最高开始」只在首次/游标为空时生效**（2026-12-07）。
+     *
+     * - 游标为空：只把最高可用档按该档积分降序排一次，取最高分；
+     * - 有游标：仍走 rotateWithinTopTier，从上次那个号的下一个继续循环；
+     * - 子开关关闭： rankedBase 原样（与现状一致）。
+     *
+     * ⚠️ 用户明确「后续每次请求都按照主代理默认策略一样，在同档次内循环」，
+     *    所以**不是每次都选当前最高**。
+     */
+    const highestFirst = roundRobinOn && opts.highestCreditFirst === true
+      && (cursorId === undefined || cursorId.length === 0)
+    const ranked = highestFirst
+      ? rankTopTierByCreditDesc(rankedBase, opts)
+      : roundRobinOn && cursorId !== undefined && cursorId.length > 0
+        ? rotateWithinTopTier(rankedBase, opts, cursorId)
+        : rankedBase
     const first = ranked[0]
     if (first === undefined) {
       return { ok: false, reason: noAccountReason(balances) }
@@ -1400,6 +1415,14 @@ export async function pickBuddyAccount<TCredential = BuddyCredential>(
      * ⚠️ 同样必须在本类型里声明（成因见上）。
      */
     roundRobinCursorId?: string
+    /**
+     * ★★★ **从当前档积分最高开始**（2026-12-07 用户要求）。
+     *
+     * ⚠️ 与 `sameTierRoundRobin` 同款：**本函数类型里必须声明**，否则调用方用
+     * 展开语法传入时 `tsc` 不报超额属性、字段被静默丢弃（本函数已三次同型缺陷）。
+     * ⚠️ 只在游标为空时生效（首次/重启后的第一次）；之后仍按游标循环。
+     */
+    highestCreditFirst?: boolean
   },
 ): Promise<
   | {
@@ -1487,6 +1510,12 @@ export async function pickBuddyAccount<TCredential = BuddyCredential>(
         ...(options.roundRobinCursorId === undefined
           ? {}
           : { roundRobinCursorId: options.roundRobinCursorId }),
+        /**
+         * ★★★ **从当前档积分最高开始**（2026-12-07）。
+         * ⚠️ 必须展开进 select()：只在本函数 options 类型声明里加字段而不透传，
+         *   会让子开关静默失效（与 sameTierRoundRobin 那次缺陷同型）。
+         */
+        ...(options.highestCreditFirst === true ? { highestCreditFirst: true } : {}),
       },
     )
     if (!picked.ok) {

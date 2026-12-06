@@ -2063,6 +2063,28 @@ col.dim-jh-ledgerColAccount { width: 12.68%; }
    * 4. **标题跟着变蓝加粗**（选中时），这是最省力的状态指示。
    */
   .dim-jh-windowField--switch { margin-bottom: 10px; }
+  /**
+   * 主开关 + 右侧「从积分最高开始」子开关同一行（2026-12-07）。
+   * 主开关占剩余空间；子开关 flex:none 防被压成竖排。
+   */
+  .dim-jh-switchMainRow {
+    display: flex; align-items: flex-start; gap: 9px;
+  }
+  .dim-jh-switchMainRow > .dim-jh-switchRow { flex: 1 1 auto; min-width: 0; }
+  .dim-jh-highestFirst {
+    flex: none; display: inline-flex; align-items: center; gap: 5px;
+    margin-top: 10px;
+    font-size: 10.5px; line-height: 1.4; white-space: nowrap;
+    color: var(--dsw-alias-label-secondary);
+    cursor: pointer; user-select: none;
+  }
+  .dim-jh-highestFirst input {
+    width: 14px; height: 14px; margin: 0;
+    accent-color: var(--dsw-alias-state-success-primary, #2ea043);
+    cursor: pointer;
+  }
+  .dim-jh-highestFirst[data-disabled="true"] { opacity: .42; cursor: not-allowed; }
+  .dim-jh-highestFirst[data-disabled="true"] input { cursor: not-allowed; }
   .dim-jh-switchRow {
     display: flex; align-items: flex-start; gap: 9px;
     padding: 9px 11px;

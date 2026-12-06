@@ -13789,6 +13789,11 @@ function registerJetHubEndpoints(
             const rr = pool.creditWindow(req.provider)?.sameTierRoundRobin
             return rr === undefined ? {} : { sameTierRoundRobin: rr }
           })(),
+          /** ★ 从当前档积分最高开始（2026-12-07）：与主开关同款回传，缺省省略。 */
+          ...(() => {
+            const hc = pool.creditWindow(req.provider)?.highestCreditFirst
+            return hc === undefined ? {} : { highestCreditFirst: hc }
+          })(),
           // ★ 子代理设置（没配则省略，保持响应形状与改动前一致）
           ...(() => {
             const sub = pool.subagentRotationFor(req.provider)
@@ -13831,6 +13836,8 @@ function registerJetHubEndpoints(
          * ⚠️ `null` / 缺席 = 不传（保持原值）；`1` / `'true'` 一律报错。
          */
         const roundRobinRaw = req.sameTierRoundRobin
+        /** ★ 最高积分开关（2026-12-07）：与主开关同款严格布尔校验。 */
+        const highestFirstRaw = req.highestCreditFirst
         const bad = (name: string, raw: unknown): string | null =>
           (raw === undefined || raw === null)
             ? null
@@ -13852,6 +13859,11 @@ function registerJetHubEndpoints(
             ? `sameTierRoundRobin 必须是布尔值（收到 ${JSON.stringify(roundRobinRaw)}）`
             : null)
         const badField = badWindow ?? badImminent ?? badImminentFloor ?? badExpiringFloor ?? badLongTermFloor ?? badRoundRobin
+          ?? ((highestFirstRaw === undefined || highestFirstRaw === null)
+            ? null
+            : (typeof highestFirstRaw !== 'boolean'
+              ? `highestCreditFirst 必须是布尔值（收到 ${JSON.stringify(highestFirstRaw)}）`
+              : null))
         if (badField !== null) {
           return { ok: false, error: { code: 'bad-request', message: badField } }
         }
@@ -13889,6 +13901,10 @@ function registerJetHubEndpoints(
         const sameTierRoundRobin = roundRobinRaw === undefined || roundRobinRaw === null
           ? undefined
           : (roundRobinRaw as boolean)
+        /** ★ 最高积分开关三态：undefined = 保持原值，布尔 = 显式设置。 */
+        const highestCreditFirst = highestFirstRaw === undefined || highestFirstRaw === null
+          ? undefined
+          : (highestFirstRaw as boolean)
         /**
          * 合并语义：只传一个字段时另一个**保持原值**（不是清空）。
          * 两个都不传 ⇒ 整条删键（恢复默认）。
@@ -13931,6 +13947,8 @@ function registerJetHubEndpoints(
            * 且窗口天数被删键。与本判据上方注释记的是同一形态。
            */
           || sameTierRoundRobin !== undefined
+          /** ★ 子开关（2026-12-07）：只改它也必须能保存，不能与「恢复默认」同形。 */
+          || highestCreditFirst !== undefined
         const next = hasAnyWindowField
           ? {
             ...(windowDays === undefined ? current?.windowDays === undefined ? {} : { windowDays: current.windowDays } : { windowDays }),
@@ -13955,6 +13973,10 @@ function registerJetHubEndpoints(
             ...(sameTierRoundRobin === undefined
               ? current?.sameTierRoundRobin === undefined ? {} : { sameTierRoundRobin: current.sameTierRoundRobin }
               : { sameTierRoundRobin }),
+            /** ★ 最高积分开关同款合并语义：不传保持原值，false 是显式关闭。 */
+            ...(highestCreditFirst === undefined
+              ? current?.highestCreditFirst === undefined ? {} : { highestCreditFirst: current.highestCreditFirst }
+              : { highestCreditFirst }),
           }
           : undefined
         /**

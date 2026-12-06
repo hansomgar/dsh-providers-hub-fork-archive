@@ -329,6 +329,11 @@ export interface ResolverPool<TCredential = unknown> {
    */
   sameTierRoundRobin?(provider: string): boolean
   /**
+   * ★★★ **该渠道是否开了「从当前档积分最高开始」**（2026-12-07，可选能力）。
+   * 缺省未实现 ⇒ false，与加这个功能之前逐字节相同。
+   */
+  highestCreditFirst?(provider: string): boolean
+  /**
    * ★ **读某会话在某档位的循环游标**（2026-12-06，可选能力）。
    *
    * ⚠️ `undefined` = 该档还没有游标（首次请求 ⇒ 从档首开始）。
@@ -1496,6 +1501,14 @@ export function createCredentialResolver<TCredential>(
         ...(rotationStartTier === undefined ? {} : { rotationStartTier }),
         ...(enabledAccountIds === undefined ? {} : { enabledAccountIds }),
         ...(roundRobinEnabled ? { sameTierRoundRobin: true } : {}),
+        /**
+         * ★ **从当前档积分最高开始**（2026-12-07）。
+         * 只在主开关生效时透传；`highestCreditFirst` 自身再判「游标为空」，
+         * 所以这里不需要重复判断首次。
+         */
+        ...(roundRobinEnabled && deps.pool.highestCreditFirst?.(providerId) === true
+          ? { highestCreditFirst: true }
+          : {}),
         ...(roundRobinCursorId === undefined ? {} : { roundRobinCursorId }),
       })
       if (picked.kind === 'account') {

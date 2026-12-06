@@ -205,6 +205,23 @@ export interface CreditWindowSetting {
    * ⚠️ 缺省 `undefined` ⇒ 与加这个功能之前**逐字节相同**（零回归）。
    */
   sameTierRoundRobin?: boolean
+  /**
+   * ★★★ **从当前档次的积分最高账号开始**（2026-12-07 用户要求）。
+   *
+   * ## 语义
+   *
+   * 只在「同档次内循环请求」已开启、轮换起点为默认、且**本会话第一次请求**
+   * （游标为空）时生效：从当前最高可用档里，该档积分最高的账号起步。
+   * 后续请求仍按游标在同档内循环，**不是每次都挑当前最高**。
+   *
+   * ⚠️ 「积分最高」只比**当前档那一类积分**，不拿其它档的余额凑数：
+   * 临期档比 `imminentBalance`；短期档比纯短期（`expiring - imminent`）；
+   * 长期档比 `longTermBalance`；永久档比 `permanentBalance`。
+   *
+   * ⚠️ 缺省 `undefined` = 关闭 ⇒ 与加这个功能之前逐字节相同（零回归）。
+   * ⚠️ 主开关关闭时，本字段即使为 true 也不生效。
+   */
+  highestCreditFirst?: boolean
   /** 子代理专属设置。`undefined` = 全部跟随主代理（与加这个功能之前**逐字节相同**）。 */
   subagent?: SubagentRotationSetting
 }
@@ -1198,6 +1215,8 @@ export function sanitizeCreditWindows(raw: unknown): CreditWindowMap {
      * `sanitizeSubagentRotation`「宁丢弃，不猜」那条纪律要防的形态。
      */
     const sameTierRoundRobin = source.sameTierRoundRobin === true
+    /** ★ 从当前档积分最高开始（2026-12-07）：同样只接受严格布尔 true。 */
+    const highestCreditFirst = source.highestCreditFirst === true
     const subagent = sanitizeSubagentRotation(source.subagent)
     /**
      * ⚠️ 全都没读到 ⇒ 整条丢弃（空对象会留下永不消费的噪音键）。
@@ -1215,6 +1234,8 @@ export function sanitizeCreditWindows(raw: unknown): CreditWindowMap {
       && longTermFloor === undefined
       /** ⚠️ 「只开了循环开关」是**合法用法**（用默认窗口 + 循环）⇒ 必须参与判据。 */
       && sameTierRoundRobin !== true
+      /** ⚠️ 「只开最高积分起点」同样是合法状态，必须参与整条保留判据。 */
+      && highestCreditFirst !== true
       && subagent === undefined
     ) continue
     result[provider] = {
@@ -1224,6 +1245,7 @@ export function sanitizeCreditWindows(raw: unknown): CreditWindowMap {
       ...(expiringFloor === undefined ? {} : { expiringFloor }),
       ...(longTermFloor === undefined ? {} : { longTermFloor }),
       ...(sameTierRoundRobin ? { sameTierRoundRobin: true } : {}),
+      ...(highestCreditFirst ? { highestCreditFirst: true } : {}),
       ...(subagent === undefined ? {} : { subagent }),
     }
   }

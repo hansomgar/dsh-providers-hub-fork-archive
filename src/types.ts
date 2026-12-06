@@ -2555,6 +2555,12 @@ export interface RpcCreditWindowResponse {
    * （与 `imminentFloor` 的 D2 缺陷同型）。
    */
   sameTierRoundRobin?: boolean
+  /**
+   * ★★★ **从当前档积分最高开始**（2026-12-07）。
+   * 回传原始设置；缺省省略键（保持响应形状与改动前一致）。
+   * ⚠️ **必须回传**：弹窗子开关的勾选回填依赖它，漏回传会显示成未勾选。
+   */
+  highestCreditFirst?: boolean
 }
 
 /**
@@ -2663,6 +2669,12 @@ export interface RpcCreditWindowSetRequest {
    * 判据常量见 `SAME_TIER_ROUND_ROBIN_PROVIDERS`。
    */
   sameTierRoundRobin?: boolean | null
+  /**
+   * ★★★ **从当前档积分最高开始**（2026-12-07）。
+   * `true` = 开启；`false` = 显式关闭；不传 / `null` = 这次没提它（保持原值）。
+   * ⚠️ 只在主开关「同档次内循环请求」开启且起点为默认时生效。
+   */
+  highestCreditFirst?: boolean | null
   /**
    * ★ 子代理专属设置（2026-11-23）。
    *
