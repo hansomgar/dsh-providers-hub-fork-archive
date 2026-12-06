@@ -141,18 +141,50 @@ export function expiringUsableOf(
    *    `shortTerm` 字段，但它的 `shortTerm = expiring - imminent` —— 与前端
    *    `split.shortTerm` **等价** ⇒ 两边都写减法，数值与语义完全一致。
    *
-   * ## 最终判据（与后端逐字相同）
+   * ## ★★★ 最终判据（2026-12-07 修正：**必须认「二档」**）
    *
-   * - 临期档成立 = `imminent > imminentFloor`
-   * - 短期档成立 = `(expiring - imminent) > expiringFloor`（**纯短期**）
+   * ## 缺陷（用户报障）
+   *
+   * > 「像积分里面没有短期积分，只有临期和长期的，当临期低于阈值后降档到临期二档，
+   * >  现状是把它当成无临短积分了，这是不对，应该是有临期二档的」
+   *
+   * 截图实证：某账号 `临期 23.34 / 纯短期 0 / 长期 500`，`imminentFloor = 24`
+   * ⇒ 面板显示「（无短临积分）」并**禁选**，而**选号层会正常用它**。
+   *
+   * ## 根因：这里只认「一档」，而选号层认「一档 + 二档」
+   *
+   * `buddyTierRank` 的前四档判据是：
+   *
+   * | 顺序 | 条件 | 档 |
+   * |---|---|---|
+   * | 1 | `imminent > floor` | 临期**一档** `[0,0]` |
+   * | 2 | `imminent > 0` | 临期**二档** `[0,1]` ← **旧代码漏了这条** |
+   * | 3 | `pureShort > expiringFloor` | 短期一档 `[1,0]` |
+   * | 4 | `pureShort > 0` | 短期二档 `[1,1]` ← **旧代码也漏了** |
+   *
+   * ⇒ 旧判据在设了阈值后，把「二档」判成不可用 ⇒ **面板与选号层分叉**
+   *（正是仓库红线「同一语义不得两套判据」）。
+   *
+   * ## 现判据（与 `buddyTierRank` 前四档逐格同构）
+   *
+   * - 临期档成立 = `imminent > imminentFloor` **或** `imminent > 0`
+   * - 短期档成立 = `pureShort > expiringFloor` **或** `pureShort > 0`
    * - 任一成立 ⇒ 返回 `expiring`（可用于排队的量）
    *
+   * ⚠️ **阈值的新语义**：`floor` 不再决定「能不能用」，只决定**排到一档还是二档**
+   *（即排序优先级）。这与用户定义一致：「没有一档时就可以用二档」。
+   * ⚠️ **零回归**：`imminentFloor` / `expiringFloor` 缺省为 0 时，`> floor` 与 `> 0`
+   *    完全等价 ⇒ 老用户行为逐字节不变。
    * ⚠️ `longTermFloor` **刻意不参与**：见上面的「为什么仍走扁平档」——
-   *   扁平档位（`buddyBalanceTier`）本来就不读它。
+   *    扁平档位（`buddyBalanceTier`）本来就不读它。
    */
   const pureShortTerm = Math.max(0, expiring - imminent)
-  const countsImminent = imminent > floorOf(params.imminentFloor)
-  const countsShortTerm = pureShortTerm > floorOf(params.expiringFloor)
+  /**
+   * ⚠️ 两条都要带 `> 0` 兜底：`> 0` 就是「二档」。
+   * 若只写 `> floor`，设了阈值后二档账号会被误判不可用（本次缺陷）。
+   */
+  const countsImminent = imminent > floorOf(params.imminentFloor) || imminent > 0
+  const countsShortTerm = pureShortTerm > floorOf(params.expiringFloor) || pureShortTerm > 0
   return countsImminent || countsShortTerm ? expiring : 0
 }
 

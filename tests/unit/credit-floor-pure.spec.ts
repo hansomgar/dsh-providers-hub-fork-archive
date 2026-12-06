@@ -71,11 +71,21 @@ describe('★★★ (D5-4) `expiringUsableOf`：锁定态的「可用短临积�
      * ⚠️⚠️ **这正是我先前实现错的地方**：用母量 `expiring`（= 5+28 = 33）
      *   判短期档 ⇒ `33 > 30` 成立 ⇒ 误判「仍可用」= **与用户要求相反**。
      */
+    /**
+     * ★★★ **2026-12-07 语义再修正（用户定案）**：
+     * > 「在没有临期一档时，就可以使用临期二档呀，肯定是可用的」
+     *
+     * ⇒ 「不足阈值」**不再等于不可用**，而是**降到二档**（仍可排队，只是排在后面）。
+     * 旧断言 `toBe(0)` 保护的是旧语义，已按新定案推翻。
+     *
+     * 判据与 `buddyTierRank` 前四档逐格同构：
+     * `imminent > floor || imminent > 0`、`pureShort > floor || pureShort > 0`。
+     */
     const packages = [pkg(5, 2), pkg(28, 8), pkg(800, 400)]
     expect(
       expiringUsableOf(packages, { ...W, imminentFloor: 20, expiringFloor: 30 }, NOW),
-      '★★★ 两档都不足阈值 ⇒ 返回 0（归入长期）',
-    ).toBe(0)
+      '★★★ 两档都不足阈值 ⇒ **二档仍可用**（返回 expiring = 5 + 28 = 33）',
+    ).toBe(33)
     /** 反向对照：只配临期阈值时短期仍可用。 */
     expect(
       expiringUsableOf(packages, { ...W, imminentFloor: 20 }, NOW),
@@ -126,13 +136,17 @@ describe('★★★ (D5-4) `expiringUsableOf`：锁定态的「可用短临积�
      */
     const pureShort = [pkg(25, 8)]
     expect(expiringUsableOf(pureShort, W, NOW), '★ 阈值关 ⇒ 25 可用').toBe(25)
+    /**
+     * ★ **2026-12-07 语义再修正**：`expiringFloor` 不再决定「能不能用」，
+     * 只决定「排一档还是二档」。纯短期 25 ≤ 阈值 30 ⇒ **二档**，仍可用。
+     */
     expect(
       expiringUsableOf(pureShort, { ...W, expiringFloor: 30 }, NOW),
-      '★★ `expiring(25) ≤ 阈值 30` ⇒ 降档 ⇒ 0',
-    ).toBe(0)
+      '★★ 纯短期 25 ≤ 阈值 30 ⇒ 二档，仍可用（返回 25）',
+    ).toBe(25)
     expect(
       expiringUsableOf(pureShort, { ...W, expiringFloor: 20 }, NOW),
-      '★★ `25 > 20` ⇒ 仍可用',
+      '★★ `25 > 20` ⇒ 一档，同样可用',
     ).toBe(25)
   })
 
@@ -180,11 +194,17 @@ describe('★★★ (D5-4) `expiringUsableOf`：锁定态的「可用短临积�
      * 真正让 `floorOf` 承重的场景需要「两个阈值都非法 + 号只有临期」——
      * 但那与「阈值关闭」等价，**本来就该返回可用**，故永远无法区分。
      */
-    /** 反向对照：合法阈值必须真的生效（这条**是**有牙的）。 */
+    /**
+     * ★ **2026-12-07 语义再修正（用户定案）**：
+     * > 「在没有临期一档时，就可以使用临期二档呀，肯定是可用的」
+     *
+     * ⇒ 「不足阈值」不再等于不可用，而是降到二档。
+     * 本条反向对照因此改成「非法阈值仍归一成 0 = 阈值关闭 = 可用」。
+     */
     expect(
-      expiringUsableOf(packages, { ...W, imminentFloor: 100, expiringFloor: 100 }, NOW),
-      '★★ 合法阈值 100 ⇒ 真的降级（这条守得住）',
-    ).toBe(0)
+      expiringUsableOf(packages, { ...W, imminentFloor: Number.NaN, expiringFloor: Number.NaN }, NOW),
+      '★★ 两个阈值都非法 ⇒ 都归 0 = 关闭 ⇒ 二档仍可用（返回 5）',
+    ).toBe(5)
   })
 })
 
