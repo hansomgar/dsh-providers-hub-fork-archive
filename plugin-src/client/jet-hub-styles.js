@@ -2064,8 +2064,8 @@ col.dim-jh-ledgerColAccount { width: 12.68%; }
    */
   .dim-jh-windowField--switch { margin-bottom: 10px; }
   /**
-   * 主开关 + 右侧「从积分最高开始」子开关同一行（2026-12-07）。
-   * 主开关占剩余空间；子开关 flex:none 防被压成竖排。
+   * 主开关行容器（2026-12-07）。
+   * 子开关「从积分最高开始」现已移入主开关框内（不是框外右侧）。
    */
   .dim-jh-switchMainRow {
     display: flex; align-items: flex-start; gap: 9px;
@@ -2073,7 +2073,9 @@ col.dim-jh-ledgerColAccount { width: 12.68%; }
   .dim-jh-switchMainRow > .dim-jh-switchRow { flex: 1 1 auto; min-width: 0; }
   .dim-jh-highestFirst {
     flex: none; display: inline-flex; align-items: center; gap: 5px;
-    margin-top: 10px;
+    /* 位于主开关内部、说明文字下方（2026-12-07 用户要求）。 */
+    align-self: flex-start;
+    margin-top: 5px;
     font-size: 10.5px; line-height: 1.4; white-space: nowrap;
     color: var(--dsw-alias-label-secondary);
     cursor: pointer; user-select: none;

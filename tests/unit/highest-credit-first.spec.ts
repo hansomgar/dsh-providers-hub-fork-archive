@@ -205,12 +205,23 @@ describe('★★★ UI：主开关右侧，主开关关时置灰', () => {
     expect(DIRTY, '★★ 漏了它保存按钮不亮').toContain('draftHighestFirst')
   })
 
-  it('★★★ 子开关在主开关右边，并在主开关关闭时禁用', () => {
+  it('★★★ 子开关在主开关**框内**，主开关关闭时禁用', () => {
     expect(HUB).toContain('dim-jh-highestFirst')
-    expect(HUB, '★★ 主开关关时必须禁用').toContain('disabled: !draftRoundRobin || busy')
+    /** 主开关关闭时必须禁用，并提示先开主开关。 */
+    expect(HUB).toContain('disabled: !draftRoundRobin || busy')
     expect(HUB).toContain('先开启「同档次内循环请求」')
+    /** 必须在 switchText 内（框内），不能只是框外右侧的独立 label。 */
+    const textAt = HUB.indexOf("className: 'dim-jh-switchText'")
+    const noteAt = HUB.indexOf('dim-jh-switchNote', textAt)
+    expect(textAt).toBeGreaterThan(0)
+    expect(noteAt).toBeGreaterThan(textAt)
+    expect(
+      HUB.slice(textAt, noteAt),
+      '★★★ 子开关必须位于主开关 switchText 内（框内）',
+    ).toContain('dim-jh-highestFirst')
+    /** 防嵌套 label 连动：必须 stopPropagation。 */
+    expect(HUB, '★★ 点击子开关不得连动主开关').toContain('event.stopPropagation()')
     expect(STYLES).toContain('.dim-jh-highestFirst[data-disabled="true"]')
-    expect(STYLES).toContain('.dim-jh-switchMainRow')
   })
 
   it('★★ 默认关：不依赖 highestCreditFirst 的真值开启', () => {

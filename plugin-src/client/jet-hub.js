@@ -1327,31 +1327,37 @@ export function CreditWindowModal(props) {
                   sharesPromptCacheAcrossAccounts(provider)
                     ? null
                     : React.createElement('span', { className: 'dim-jh-switchHint dim-jh-switchHint--warn' },
-                      '⚠️ 本供应商账号间不共享推理缓存，开启后可能降低缓存命中率、首字变慢。')),
-              ),
-              /**
-               * ★★★ **右侧子开关「从积分最高开始」**（2026-12-07 用户要求）。
-               *
-               * 只在主开关已勾选时可点；主开关关闭时置灰并提示先开主开关。
-               * 语义：主开关开 + 起点默认 + 首次请求（游标为空）时，
-               * 从当前档积分最高的账号起步；后续仍按同档循环。
-               */
-              React.createElement('label', {
-                className: 'dim-jh-highestFirst',
-                'data-disabled': draftRoundRobin ? 'false' : 'true',
-                title: draftRoundRobin
-                  ? '首次从当前档积分最高的账号开始，之后仍按同档循环。'
-                  : '先开启「同档次内循环请求」。',
-              },
-                React.createElement('input', {
-                  type: 'checkbox',
-                  checked: draftHighestFirst,
-                  disabled: !draftRoundRobin || busy,
-                  onChange: (event) => setDraftHighestFirst(event.target.checked === true),
-                }),
-                React.createElement('span', null, '从积分最高开始'),
-              ),
-              ),
+                      '⚠️ 本供应商账号间不共享推理缓存，开启后可能降低缓存命中率、首字变慢。'),
+                  /**
+                   * ★★★ **子开关放进主开关框内**（2026-12-07 用户要求）。
+                   *
+                   * 不再放在框外右侧，而是跟随主开关的说明文字，位于其内部。
+                   * ⚠️ 外层是 `<label>`，子控件不能再用 `<label>` 嵌套（否则点击会
+                   * 连动主开关）⇒ 用 `<span>` 包裹，并 `stopPropagation()`。
+                   */
+                  React.createElement('span', {
+                    className: 'dim-jh-highestFirst',
+                    'data-disabled': draftRoundRobin ? 'false' : 'true',
+                    title: draftRoundRobin
+                      ? '首次从当前档积分最高的账号开始，之后仍按同档循环。'
+                      : '先开启「同档次内循环请求」。',
+                    onClick: (event) => {
+                      event.stopPropagation()
+                      if (!draftRoundRobin || busy) return
+                      setDraftHighestFirst(!draftHighestFirst)
+                    },
+                  },
+                    React.createElement('input', {
+                      type: 'checkbox',
+                      'aria-label': '从积分最高开始',
+                      checked: draftHighestFirst,
+                      disabled: !draftRoundRobin || busy,
+                      onClick: (event) => event.stopPropagation(),
+                      onChange: (event) => setDraftHighestFirst(event.target.checked === true),
+                    }),
+                    React.createElement('span', null, '从积分最高开始'),
+                  )),
+              )),
               /**
                * ★★★ **下方提示条按「缓存是否共享」分绿/红两套**（2026-12-06 用户要求）。
                *
