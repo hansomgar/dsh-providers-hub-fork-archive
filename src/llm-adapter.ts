@@ -2028,6 +2028,17 @@ export class CodeArtsAdapter extends LlmAdapter {
     this.fetchImpl = options.fetchImpl ?? fetch
     this.chatId = options.chatId ?? crypto.randomUUID().replace(/-/g, '')
     this.sessionId = options.sessionId ?? crypto.randomUUID().replace(/-/g, '')
+    /**
+     * ★★★ **选号用的 sessionId 必须回退到本适配器的稳定 id**（2026-12-07 用户报障）。
+     *
+     * 「同档次内循环请求」的游标按 `sessionId` 分桶；`resolveCredential` 若收到
+     * `undefined`，`setTierRoundRobinCursor` 会**静默丢弃**，于是每次都从档首/最高积分
+     * 重新开始，看起来就是「一直固定一个账号」。
+     *
+     * 本适配器本来就有 `this.sessionId`（用于 `Session-Id` 头与 prompt_cache_key），
+     * 且生命周期与会话一致 ⇒ 选号调用统一用 `options.sessionId ?? this.sessionId`。
+     * 宿主显式传了会话 id 时行为不变。
+     */
     // 目录落地后通知客户端重读（issue IKJVTF 的缺陷①）。
     this.catalogGate = new RemoteCatalogGate(
       options.onCatalogLoaded === undefined ? {} : { onLoaded: options.onCatalogLoaded },
@@ -2616,10 +2627,10 @@ export class CodeArtsAdapter extends LlmAdapter {
   }
 
   async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
-    let credential = await this.options.resolveCredential(options.model, options.sessionId)
+    let credential = await this.options.resolveCredential(options.model, options.sessionId ?? this.sessionId)
     if (credential === undefined || Date.parse(credential.expires_at) <= Date.now()) {
       await this.options.refresh()
-      credential = await this.options.resolveCredential(options.model, options.sessionId)
+      credential = await this.options.resolveCredential(options.model, options.sessionId ?? this.sessionId)
     }
     if (credential === undefined || !credential.access_key_id || !credential.secret_access_key || !credential.security_token) {
       throw new LlmError('codearts: no usable credential; log in first', 'MISSING_CREDENTIAL')
@@ -3200,7 +3211,7 @@ export class CodeArtsAdapter extends LlmAdapter {
         if (isAuthError(response.status, errorText) && !authRefreshed) {
           authRefreshed = true
           await this.options.refresh()
-          credential = await this.options.resolveCredential(options.model, options.sessionId)
+          credential = await this.options.resolveCredential(options.model, options.sessionId ?? this.sessionId)
           if (credential === undefined || !credential.access_key_id || !credential.secret_access_key || !credential.security_token) {
             throw new LlmError('codearts: credential missing after refresh; log in again', 'MISSING_CREDENTIAL')
           }
