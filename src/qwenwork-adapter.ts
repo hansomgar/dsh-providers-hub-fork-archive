@@ -78,6 +78,14 @@ import { isAbortLike } from './aggregate-adapter.js'
 import { reportLedgerAccount } from './token-ledger.js'
 import { retryAfterMsFromResponse } from './retry-after.js'
 import { buildQwenworkPayload } from './qwenwork-messages.js'
+/**
+ * ★★★ **上游徽标接入**（2026-12-08 用户要求）。
+ *
+ * 上游 `badges:[{kind,labels}]` → `ModelPromotion[]` → `promotionBadgeFor`。
+ * ⚠️ 颜色由全局 `TONE_BY_LABEL` 决定，本家**不定色**（见 qwenwork-promotion.ts）。
+ */
+import { qwenworkPromotionCandidates } from './qwenwork-promotion.js'
+import { promotionBadgeFor } from './model-promotions.js'
 import type { AccountPool } from './account-pool.js'
 import {
   QWENWORK_INTL,
@@ -110,6 +118,14 @@ export interface QwenworkCatalogEntry {
   contextWindow: number
   supportsImage: boolean
   efforts?: readonly string[]
+  /**
+   * ★★★ **上游徽标**（2026-12-08 接入）：`/api/chat-modes` 的 `badges` 原值。
+   *
+   * 实测形状：`[{ kind: 'promotion', labels: { en: 'Now Live', zh: '首发上线' } }]`。
+   * ⚠️ 用 `unknown` 收（不预设形状）：上游可能加 `kind` 取值或改 labels 结构，
+   *    解析层必须容忍 —— 丢一枚徽标远好过整轮目录报错。
+   */
+  badges?: unknown
 }
 
 /** 一个可用槽位（接线层解析后交给适配器）。 */
@@ -296,7 +312,7 @@ export function qwenworkRetryAfterMs(
 }
 
 /** 本家私有形状 → 骨架的 `CatalogEntry`（**唯一**转换点）。 */
-function toCatalogEntry(m: QwenworkCatalogEntry): CatalogEntry {
+function toCatalogEntry(m: QwenworkCatalogEntry, nowMs: number = Date.now()): CatalogEntry {
   return {
     id: m.id,
     /**
@@ -315,23 +331,44 @@ function toCatalogEntry(m: QwenworkCatalogEntry): CatalogEntry {
      * ⇒ 传了也是死字段，故移除（数据仍保留在兜底表里，备将来有位置再用）。
      */
     /**
-     * ⚠️ **不传 `badge`**（2026-11-22 用户决定）：
+     * ★★★ **上游徽标**（2026-12-08 接入，用户要求）。
      *
-     * > 「如果上游不会返回跟徽标相关的，那你就不需要做徽标，我只是你能跟上游
-     * >   展示同样效果。现在能展示倍率，那就行了。」
+     * ## ⚠️ 旧注释的结论已被实测推翻
      *
-     * 上游 `/api/chat-modes` **不下发任何促销/徽标字段**
-     * （实测 11 条：`price_factor` 最低 0.1、无一条为 0，也没有
-     * `promotion`/`discount`/`promo`）⇒ 做不出「限时免费」那种效果。
+     * 原注释（2026-11-22）写的是「上游 `/api/chat-modes` 不下发任何
+     * 促销/徽标字段（实测 11 条）」—— 那是**当时**的事实。
      *
-     * ⚠️ 而我上一版用 `is_new` 编了个「新」徽标 —— 那是**自己发明的**，
-     * 网页上并没有这个东西 ⇒ **移除**（用户要的是「与上游展示同样效果」，
-     * 不是「多一个上游没有的角标」）。
+     * **2026-12-08 复测**：同一端点已开始下发 `badges` 数组：
      *
-     * ⚠️ 宿主确实支持 `badge`（`{text, tone}`，渲成名字右侧胶囊），
-     * 能力是有的 —— 只是本家上游没有可画的内容。将来上游若下发促销
-     * （比如 `price_factor === 0` 或 `promotion` 字段），这里再补。
+     * ```json
+     * { "mode": "minimax-m4",
+     *   "badges": [{ "kind": "promotion", "labels": { "en": "Now Live", "zh": "首发上线" } }] }
+     * ```
+     *
+     * ⇒ 上游补了这个字段，本家现在**有可画的内容**了。
+     *
+     * ## 三条口径（与本仓全局配色一致）
+     *
+     * 1. 翻译交给 `qwenworkPromotionCandidates`（纯函数，可单测）；
+     * 2. **颜色由 `TONE_BY_LABEL` 统一决定**，本家不定色
+     *   （「首发上线」不命中任何一类 ⇒ ⚪ neutral 灰）；
+     * 3. 时钟**只读一次**（与 buddy/astudio 同纪律）。
+     *
+     * ⚠️ `frontier` / `cost_factor` **刻意不接**（用户 2026-12-08 明确「不需要」）：
+     *    它们不是徽标，是能力/倍率字段。
      */
+    ...((): { badge?: { text: string | { en: string; zh?: string }; tone: 'neutral' | 'info' | 'success' | 'warning' } } => {
+      const promotions = qwenworkPromotionCandidates(m.badges, m.id)
+      if (promotions.length === 0) return {}
+      /**
+       * ⚠️ 时钟在**调用 toCatalogEntry 那一刻**读一次（参数 `nowMs`，缺省
+       * `Date.now()`）—— 与本文件其余时间读数（`remoteCatalog.at`、
+       * 冷却窗口）同源。本家**没有**注入时钟的选项（与 buddy/astudio 的
+       * `options.now` 不同）⇒ 不为此新开注入点，测试可显式传 `nowMs`。
+       */
+      const badge = promotionBadgeFor(promotions, nowMs)
+      return badge === undefined ? {} : { badge }
+    })(),
     // ⚠️ 能力表缺失/未知时**一律回退 `['text']`**（硬约定：声明支持就必须真支持）。
     inputModalities: m.supportsImage
       ? (['text', 'image'] as const)
@@ -495,7 +532,9 @@ export class QwenworkAdapter extends LlmAdapter {
     const slots = await this.options.slots()
     if (slots.length === 0) return []
     const models = await this.loadRemoteModels(slots[0]!)
-    return models.map((m) => toCatalogEntry(m))
+    /** ★ 时钟读一次后传给整批（同一趟目录的徽标判定用同一时刻）。 */
+    const nowMs = Date.now()
+    return models.map((m) => toCatalogEntry(m, nowMs))
   }
 
   /**

@@ -68,6 +68,14 @@ import {
   serializeMessages,
 } from './openai-compat.js'
 import { ASTUDIO, type AstudioFallbackModel, type AstudioProduct } from './astudio-product.js'
+/**
+ * ★★★ **上游徽标接入**（2026-12-08 用户要求）。
+ *
+ * 上游 `badge: {text:{en,'zh-CN'}}` → `ModelPromotion` → `promotionBadgeFor`。
+ * ⚠️ 颜色由全局 `TONE_BY_LABEL` 决定，本家**不定色**（见 astudio-promotion.ts）。
+ */
+import { astudioPromotionCandidate } from './astudio-promotion.js'
+import { promotionBadgeFor } from './model-promotions.js'
 import {
   astudioBareSlugOf,
   astudioCatalogReasoningOf,
@@ -313,6 +321,23 @@ export class AstudioAdapter extends LlmAdapter {
       ...model.contextWindow > 0 ? { contextWindow: model.contextWindow } : {},
       ...model.maxTokens !== undefined ? { maxTokens: model.maxTokens } : {},
       ...reasoning !== undefined ? { reasoning } : {},
+      /**
+       * ★★★ **上游徽标**（2026-12-08 接入，用户要求）。
+       *
+       * `astudioPromotionCandidate` 把上游 `badge: {text:{en,'zh-CN'}}`
+       * 翻译成 `ModelPromotion`；**颜色不在这里定** —— 由
+       * `model-promotions.ts` 的 `TONE_BY_LABEL` 按文案统一决定
+       *（「限免」→ 🟢绿；「官方推荐」→ ⚪灰，用户 2026-12-08 指定）。
+       *
+       * ⚠️ 时钟必须**只读一次**（与 buddy/qoder 同纪律）：跨过窗口边界那
+       *    一秒不会得到「有/没有」两种答案。
+       */
+      ...((): { badge?: { text: string | { en: string; zh?: string }; tone: 'neutral' | 'info' | 'success' | 'warning' } } => {
+        const promotion = astudioPromotionCandidate(model.badge, model.id)
+        if (promotion === undefined) return {}
+        const badge = promotionBadgeFor([promotion], this.nowImpl())
+        return badge === undefined ? {} : { badge }
+      })(),
     }
   }
 

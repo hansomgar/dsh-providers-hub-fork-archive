@@ -73,6 +73,18 @@ export interface AstudioFallbackModel {
    * 改的是**判据**（继续以远端 `input_modalities` 为准），不是加白名单。
    */
   supportsImage?: boolean
+  /**
+   * ★★★ **上游徽标**（2026-12-08 接入）。
+   *
+   * 实测形状：`{ text: { en: 'Exclusive', 'zh-CN': '官方推荐' } }`，
+   * 无徽标时上游给 `null`（或缺字段）。
+   *
+   * ⚠️ 用 `unknown` 而**不是**精确类型：上游可能加字段/改形状，
+   *    解析层必须容忍（丢一枚徽标远好过整轮目录报错）。
+   * ⚠️ 颜色**不在这里**：由 `model-promotions.ts` 的 `TONE_BY_LABEL`
+   *    按文案统一决定（见 `astudio-promotion.ts` 模块头）。
+   */
+  badge?: unknown
 }
 
 export interface AstudioProduct {

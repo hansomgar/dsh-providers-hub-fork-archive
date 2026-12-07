@@ -248,6 +248,17 @@ export interface QwenworkFallbackModel {
    */
   supportsImage: boolean
   /**
+   * ★★★ **上游徽标**（2026-12-08 接入）：`/api/chat-modes` 每条的 `badges` 原值。
+   *
+   * 实测形状：`[{ kind: 'promotion', labels: { en: 'Now Live', zh: '首发上线' } }]`
+   * （12 条里仅 `minimax-m4` 一条带）。
+   *
+   * ⚠️ 用 `unknown` 收：不预设形状，解析交给 `qwenwork-promotion.ts`
+   *（上游改结构时丢一枚徽标即可，不该让整轮目录挂）。
+   * ⚠️ 只透传、不在这里判色 —— 颜色统一由全局 `TONE_BY_LABEL` 决定。
+   */
+  badges?: unknown
+  /**
    * 支持的思考档位（上游 wire 值，**强度序弱 → 强**）。
    *
    * ⚠️⚠️ **最终定为五档**（2026-11-22 用户决定，见 `QWENWORK_EFFORTS`）。
@@ -583,6 +594,12 @@ export function parseQwenworkChatModes(
       contextWindow,
       supportsImage,
       efforts: qwenworkEffortsOf(id),
+      /**
+       * ★ **徽标透传**（2026-12-08）：上游 `badges` 原值，解析另在
+       * `qwenwork-promotion.ts`（纯函数）。
+       * ⚠️ 只在**真的下发**时写键（缺席 = 上游没给，不是「给了空数组」）。
+       */
+      ...Array.isArray(item.badges) && item.badges.length > 0 ? { badges: item.badges } : {},
     })
   }
   return models.length > 0 ? models : fallback

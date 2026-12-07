@@ -1725,6 +1725,22 @@ export function astudioCatalogToFallback(
     ...model.efforts !== undefined && model.efforts.length > 0 ? { efforts: model.efforts } : {},
     ...model.defaultEffort !== undefined ? { defaultEffort: model.defaultEffort } : {},
     supportsImage: modalities.includes('image'),
+    /**
+     * ★★★ **上游徽标透传**（2026-12-08 接入）。
+     *
+     * ⚠️ 从 `model.raw.badge` 直接取：`parseAstudioCatalog` 已保留全量
+     * `raw`（模块头写明「39 字段全量透传」）⇒ 零新增请求、零重复解析。
+     * ⚠️ `null` 也照传（= 上游明确说「没有徽标」）；解析层
+     *    `astudioPromotionCandidate` 对 null 早退。
+     * ⚠️⚠️ **`raw` 可能不存在**（单测替身、将来别的构造点）⇒ 必须先判空，
+     *    否则 `TypeError` 会被外层 `catch` 吞成「目录拉取失败」而**静默回退
+     *    兜底表** —— 那正是本家最怕的症状（目录整个冻结、全仓零日志）。
+     *    实测：加这层判空前，`astudio-catalog-effort` 4 条 + `ikp8of-astudio-blacklist`
+     *    3 条共 7 条用例变红，现象就是「模型列表恒 6 条兜底表」。
+     */
+    ...model.raw !== null && typeof model.raw === 'object' && model.raw.badge !== undefined
+      ? { badge: model.raw.badge }
+      : {},
   }
 }
 
