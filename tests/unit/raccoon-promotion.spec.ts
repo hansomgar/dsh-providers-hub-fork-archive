@@ -161,9 +161,19 @@ describe('raccoonPromotionCandidate：画什么（判据逐字照抄官方客户
     expect(one?.hover?.zh).toBe('原 1 倍，当前 0.5 倍')
   })
 
-  it('上游不给颜色 ⇒ tone 落 neutral（不替上游发明 hex，与 lobsterai 同取舍）', () => {
+  it('上游不给颜色 ⇒ **按语义**落 info（方案 A：折扣只认语义，不再依赖上游 hex）', () => {
+    /**
+     * ★★★ **2026-12-07 用户改判（方案 A）**
+     *
+     * 改前这条断言是 `toBe('neutral')`，理由是「不替上游发明 hex」。
+     * 用户要求「对话框选择器与模型弹窗颜色统一，且按语义定色」⇒
+     * 「限时折扣」在所有渠道一律落 **info（蓝）**，与上游给不给 color 无关。
+     *
+     * ⚠️ 红线原意是「不给没有颜色的东西**编造颜色值**」；现在是**统一展示规范**
+     *   （颜色表达语义），性质不同 —— 用户已确认。
+     */
     const promotion = raccoonPromotionCandidate(promoOf(QWEN_RAW), 'sn-qwen4-max')
-    expect(promotionBadgeFor([promotion!], IN_WINDOW)?.tone).toBe('neutral')
+    expect(promotionBadgeFor([promotion!], IN_WINDOW)?.tone).toBe('info')
   })
 
   it('modelId 非空才算（空串 ⇒ undefined，不造匿名候选）', () => {
@@ -347,7 +357,10 @@ describe('RaccoonAdapter：徽标装配与悬停候选', () => {
     const during = await makeAdapter([QWEN_RAW], () => IN_WINDOW).listModels('raccoon')
     expect(during.find((m) => m.id === 'sn-qwen4-max')?.badge).toEqual({
       text: { en: 'Limited-time discount', zh: '限时折扣' },
-      tone: 'neutral',
+      /**
+       * ★ 2026-12-07 方案 A：折扣类文案一律 `info`（蓝），与上游给不给 color 无关。
+       */
+      tone: 'info',
     })
   })
 

@@ -18,9 +18,7 @@ import {
   nextPromotionEdgeMs,
   parseTencentPromotions,
   promotionBadgeFor,
-  selectPromotionAt,
   sortPromotions,
-  tencentPromotionTone,
   type ModelPromotion,
   type ModelPromotionBadgeValue,
 } from './model-promotions.js'
@@ -1140,36 +1138,13 @@ export function buddyModelBadge(
   nowMs: number = Date.now(),
 ): ModelPromotionBadgeValue | undefined {
   /** ① 先找生效中的限时活动。 */
-  const fromPromos = tencentBadgeFor(promos, nowMs)
+  const fromPromos = promotionBadgeFor(promos, nowMs)
   if (fromPromos !== undefined) return fromPromos
   /** ② 没有生效活动 ⇒ 用常驻等级（tier 无时间窗，`promotionStandingAt` 恒真）。 */
   if (tier !== undefined) {
-    return tencentBadgeFor([tier], nowMs)
+    return promotionBadgeFor([tier], nowMs)
   }
   return undefined
-}
-
-/**
- * ★★★ **腾讯系语义定色的徽标求值**（2026-12-07）。
- *
- * 与 `promotionBadgeFor` 的唯一差别：tone 走 `tencentPromotionTone`
- * （语义优先、RGB 兜底），而不是全 provider 共用的 `promotionTone`。
- *
- * ⚠️ 为什么不能直接改 `promotionTone`：它被 raccoon / trae / lobsterai 等
- * 共用，而「限时折扣」在腾讯是绿、在 raccoon 因上游不给 color 必须 neutral，
- * 文案**同字不同义** ⇒ 只能在 buddy 这个入口做语义增强。
- */
-function tencentBadgeFor(
-  promotions: readonly ModelPromotion[] | undefined,
-  nowMs: number,
-): ModelPromotionBadgeValue | undefined {
-  const selected = selectPromotionAt(promotions, nowMs)
-  if (selected === undefined) return undefined
-  const en = selected.badge.labelEn ?? selected.badge.label
-  return {
-    text: selected.badge.label === en ? en : { en, zh: selected.badge.label },
-    tone: tencentPromotionTone(selected),
-  }
 }
 
 /**

@@ -191,7 +191,28 @@ export function promotionBadgeLabel(
 /**
  * 徽标颜色：上游 hex（只接受 hex，见 `promotionBadgeColor`）,
  * 缺省 ⇒ undefined，由展示层落语义色。
+ *
+ * @deprecated ★★★ **2026-12-07 起不要再用它上色**。
+ *
+ * 对话框的模型选择器曾用它（`promotionChipColor` + 内联 `style.color`）上色，
+ * 而供应商的**模型弹窗**用 `tone` 枚举 ⇒ 两处不一致：
+ *
+ * | 文案 | 选择器（hex 直上）| 弹窗（tone）|
+ * |---|---|---|
+ * | 夜间折扣（live 给蓝 `#1E90FF`）| **蓝** | 绿 |
+ *
+ * 用户明确要求「两者颜色一致」⇒ 两处一律用 {@link promotionTone}
+ * （语义优先、RGB 兜底）。保留本函数只为兼容既有单测与外部嵌入方。
  */
 export function promotionChipColor(promotion: ModelPromotion): string | undefined {
   return promotionBadgeColor(promotion)
 }
+
+/**
+ * ★★★ **徽标语义 tone**（2026-12-07）：对话框选择器与模型弹窗**共用**的定色入口。
+ *
+ * ⚠️ **必须**从这里取，不要各自调用 `promotionChipColor` / 自拼映射 ——
+ * 两处颜色不一致就是这么来的（用户报障）。
+ * ⚠️ 具体规则只有一份：`model-promotions.ts` 的 `TONE_BY_LABEL`。
+ */
+export { promotionTone } from './model-promotions.js'

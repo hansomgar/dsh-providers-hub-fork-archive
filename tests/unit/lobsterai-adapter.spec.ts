@@ -1522,7 +1522,8 @@ describe('LobsterAI 限时免费（limitedFree 四件套）', () => {
     // ⚠️ 断言**字面量 `x0`**（不是 `x0.05`）：客户端展示的是免费价，按原价估成本
     // 正是 issue #101「活动信息与请求实际不符」的同一形态。
     expect(model!.name).toBe('Free Now · x0')
-    expect(model!.badge).toEqual({ text: { en: 'Limited-time free', zh: '限时免费' }, tone: 'warning' })
+    // ★ 2026-12-07 方案 A：免费类 → success（绿），「最该优先用」。
+    expect(model!.badge).toEqual({ text: { en: 'Limited-time free', zh: '限时免费' }, tone: 'success' })
   })
 
   it('没有活动时 badge 键**缺席**（不是 undefined 键）', async () => {

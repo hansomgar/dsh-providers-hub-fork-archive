@@ -49,7 +49,25 @@
 import * as React from 'react';
 
 import { selectPromotionAt } from '../../src/model-promotions.js';
-import { promotionTooltip, promotionBadgeLabel, promotionChipColor, promotionReaderLanguage } from '../../src/promotion-tooltip.js';
+import {
+  promotionTooltip,
+  promotionBadgeLabel,
+  promotionReaderLanguage,
+  /**
+   * ★★★ **语义 tone**（2026-12-07 用户定案，方案 A）。
+   *
+   * ⚠️⚠️ 这里**曾经**用 `promotionChipColor`（上游原始 hex）直接上色，
+   * 而供应商的模型弹窗用的是 `tone` 枚举 ⇒ **两处颜色不一致**：
+   *
+   * | 文案 | 对话框选择器（旧）| 弹窗 |
+   * |---|---|---|
+   * | 夜间折扣（live 给蓝）| 蓝（hex 直上）| 绿（tone）|
+   *
+   * 用户要求「两者颜色一致」⇒ 统一到语义 tone，两处共用同一张表
+   * （`model-promotions.ts` 的 `TONE_BY_LABEL`）。
+   */
+  promotionTone,
+} from '../../src/promotion-tooltip.js';
 
 /**
  * 注册优先级。
@@ -255,14 +273,20 @@ export function ModelLabel(props) {
   if (selected !== undefined) {
     const label = promotionBadgeLabel(selected, language);
     const tooltip = promotionTooltip(selected, language);
-    const color = promotionChipColor(selected);
+    /**
+     * ★★★ **与模型弹窗共用同一套语义 tone**（2026-12-07 用户要求「两者颜色一致」）。
+     *
+     * ⚠️⚠️ 改前这里是 `data-tone: 'upstream'` + 内联 `style.color` = 上游 hex。
+     * 而弹窗用 `tone` 枚举 ⇒ 同一文案两处不同色（实测「夜间折扣」live 给蓝
+     * `#1E90FF`，选择器画蓝、弹窗画绿）。
+     * ⇒ 现在统一走 `promotionTone`（语义优先、RGB 兜底），不再内联 hex。
+     */
     return React.createElement('span', { className: 'dim-jh-modelLabel' },
       React.createElement('span', { className: 'dim-jh-modelLabelName' }, String(model.name ?? '')),
       React.createElement('span', {
         className: 'dim-jh-modelPromoChip',
-        'data-tone': 'upstream',
+        'data-tone': hostBadgeToneOf(promotionTone(selected)),
         ...(tooltip.length > 0 ? { title: tooltip } : {}),
-        ...(color === undefined ? {} : { style: { color, borderColor: color } }),
       }, label));
   }
 

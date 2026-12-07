@@ -156,11 +156,12 @@ describe('★ 全链路：上游报文 → 宿主 badge 字段', () => {
 
     const adapter = makeBuddyAdapter({ remoteModels: async () => models, now: NIGHT_SH })
     const listed = await adapter.listModels('buddy')
-    expect(rowOf(listed, 'glm-5.2').badge).toEqual({ text: '夜间折扣', tone: 'success' })
+    expect(rowOf(listed, 'glm-5.2').badge).toEqual({ text: '夜间折扣', tone: 'info' })
     // 原价后缀必须在（促销后缀按真实时钟可有可无，见上面的说明）。
     expect(rowOf(listed, 'glm-5.2').name).toContain('x0.79')
     // tier 那条（GLM-5.3：无 schedule）也画得出来 —— 常驻徽标、无颜色 ⇒ neutral。
-    expect(rowOf(listed, 'glm-5.3').badge).toEqual({ text: '订阅优先', tone: 'neutral' })
+    // ★ 2026-12-07 方案 A：等级门槛 → warning（红），免费账号用不了。
+    expect(rowOf(listed, 'glm-5.3').badge).toEqual({ text: '订阅优先', tone: 'warning' })
   })
 
   it('★★ reconcileWithFallback 是白名单式重建：漏搬 promos 就静默丢弃', async () => {
@@ -170,7 +171,7 @@ describe('★ 全链路：上游报文 → 宿主 badge 字段', () => {
     const adapter = makeBuddyAdapter({ remoteModels: async () => [remoteGlm(true)], now: NIGHT_SH })
     const listed = await adapter.listModels('buddy')
     expect(rowOf(listed, 'glm-5.2').badge, 'promos 被白名单重建丢掉了')
-      .toEqual({ text: '夜间折扣', tone: 'success' })
+      .toEqual({ text: '夜间折扣', tone: 'info' })
   })
 
   it('★ scoped 优先时活动**仍要挂上**（scoped 端点不下发活动数组）', async () => {
@@ -220,7 +221,7 @@ describe('★ 全链路：上游报文 → 宿主 badge 字段', () => {
     // 白天：窗口关着 ⇒ running 落空；本条**没有** activeOnly ⇒ 常驻那一支仍然成立
     // （照搬参考实现语义：时段管辖折扣、display 管辖徽标存续）。
     expect(rowOf(await adapter.listModels('buddy'), 'glm-5.2').badge)
-      .toEqual({ text: '夜间折扣', tone: 'success' })
+      .toEqual({ text: '夜间折扣', tone: 'info' })
     // 换成 activeOnly ⇒ 白天必须什么都没有，夜里才有。
     const activeOnly: BuddyRemoteModel = {
       ...remoteGlm(true),
@@ -231,7 +232,7 @@ describe('★ 全链路：上游报文 → 宿主 badge 字段', () => {
     expect('badge' in rowOf(await nightAdapter.listModels('buddy'), 'glm-5.2')).toBe(false)
     clock = NIGHT_SH
     expect(rowOf(await nightAdapter.listModels('buddy'), 'glm-5.2').badge)
-      .toEqual({ text: '夜间折扣', tone: 'success' })
+      .toEqual({ text: '夜间折扣', tone: 'info' })
   })
 
   it('活动过期（validUntil 到点）⇒ activeOnly 徽标整条消失（issue #101 的核心诉求）', async () => {
@@ -258,7 +259,7 @@ describe('★ 全链路：上游报文 → 宿主 badge 字段', () => {
     const liveAdapter = makeBuddyAdapter({ remoteModels: async () => [live], now: NIGHT_SH })
     expect(rowOf(await liveAdapter.listModels('buddy'), 'glm-5.2').badge)
       // ★ 2026-12-07：限时免费按语义映射为 warning（红），与官方 `Free now` 同色。
-      .toEqual({ text: '限时免费', tone: 'warning' })
+      .toEqual({ text: '限时免费', tone: 'success' })
   })
 
   it('★★ 持久化往返的第二入口：validUntil 落成字符串时**判为不在窗口内**', async () => {
@@ -289,7 +290,7 @@ describe('★ 全链路：上游报文 → 宿主 badge 字段', () => {
     })
     expect(rowOf(await okAdapter.listModels('buddy'), 'glm-5.2').badge)
       // ★ 2026-12-07：限时免费按语义映射为 warning（红），与官方 `Free now` 同色。
-      .toEqual({ text: '限时免费', tone: 'warning' })
+      .toEqual({ text: '限时免费', tone: 'success' })
   })
 
   it('★★ 边界访问器读的是**已落地的目录**：有窗口给时刻，没窗口给 undefined', async () => {
@@ -376,8 +377,9 @@ describe('★ Qoder：目录自带 promotion 的行挂徽标', () => {
   })
   it('夜里画双语表形态；白天整条不画（宿主徽标没有悬停位可说「几点生效」）', async () => {
     const night = await makeQoderAdapter([nightEntry], NIGHT_SH).listModels('qoder')
+    // ★ 2026-12-07 方案 A：错峰/折扣类 → info（蓝）。
     expect(rowOf(night, 'qmodel_38max').badge)
-      .toEqual({ text: { en: 'Off-Peak 60% off', zh: '错峰 4 折' }, tone: 'neutral' })
+      .toEqual({ text: { en: 'Off-Peak 60% off', zh: '错峰 4 折' }, tone: 'info' })
     const day = await makeQoderAdapter([nightEntry], DAY_SH).listModels('qoder')
     expect('badge' in rowOf(day, 'qmodel_38max')).toBe(false)
   })
@@ -435,7 +437,7 @@ describe('★ Qoder：目录自带 promotion 的行挂徽标', () => {
   it('⚠️ 无窗口形态信 active 快照：true 画、false 不画（两个方向都要有牙）', async () => {
     const on: QoderFallbackModel = { ...nightEntry, promotion: { active: true, badgeZh: '错峰 2 折' } }
     expect(rowOf(await makeQoderAdapter([on], DAY_SH).listModels('qoder'), 'qmodel_38max').badge)
-      .toEqual({ text: '错峰 2 折', tone: 'neutral' })
+      .toEqual({ text: '错峰 2 折', tone: 'info' })
     const off: QoderFallbackModel = { ...nightEntry, promotion: { active: false, badgeZh: '错峰 2 折' } }
     expect('badge' in rowOf(await makeQoderAdapter([off], DAY_SH).listModels('qoder'), 'qmodel_38max')).toBe(false)
   })
@@ -503,7 +505,7 @@ describe('★ promotionCandidates：适配器侧交出的必须是未决候选',
     }
     const standingAdapter = makeBuddyAdapter({ remoteModels: async () => [standing], now: DAY_SH })
     expect(rowOf(await standingAdapter.listModels('buddy'), 'glm-5.2').badge)
-      .toEqual({ text: '夜间折扣', tone: 'success' })
+      .toEqual({ text: '夜间折扣', tone: 'info' })
   })
 
   it('★★ buddy：上游那句活动说明（hover）原样在候选里，而宿主徽标**装不下**它', async () => {
@@ -516,7 +518,7 @@ describe('★ promotionCandidates：适配器侧交出的必须是未决候选',
     // ⚠️ 而宿主徽标里**没有**它（契约只有 text + tone）⇒ 必须另开一条腿。
     const badge = rowOf(await adapter.listModels('buddy'), 'glm-5.2').badge
     expect(JSON.stringify(badge)).not.toContain('每日 23:00')
-    expect(badge).toEqual({ text: '夜间折扣', tone: 'success' })
+    expect(badge).toEqual({ text: '夜间折扣', tone: 'info' })
   })
 
   // ⚠️ qoder 的适配器工厂住在上面那个 describe 里（作用域不互通），
@@ -583,7 +585,7 @@ describe('★ promotionCandidates：适配器侧交出的必须是未决候选',
       accountPool: { hasLoggedInAccount: async () => true, disabledModelsFor: () => new Set<string>() } as never,
     } as never)
     expect(rowOf(await night.listModels('qoder'), 'qmodel_38max').badge)
-      .toEqual({ text: '错峰 4 折', tone: 'neutral' })
+      .toEqual({ text: '错峰 4 折', tone: 'info' })
   })
 
   it('★★ qoder：读不懂窗口的条目**带 dailyUnusable 进**候选（渲染侧两道闸都拒）', () => {

@@ -28,7 +28,7 @@ import {
   officialBadgeByModelId,
   officialBadgesEnabled,
 } from '../../src/buddy-official-badges.js'
-import { tencentToneByLabel } from '../../src/model-promotions.js'
+import { toneByLabel } from '../../src/model-promotions.js'
 
 const ROOT = join(import.meta.dirname, '../..')
 const ADAPTER = readFileSync(join(ROOT, 'src/buddy-adapter.ts'), 'utf8')
@@ -60,14 +60,19 @@ describe('★★★ 补充表的内容契约', () => {
       expect(Object.keys(o)).not.toContain('tone')
     }
     /** 语义映射本身：订阅优先必须落 neutral（用户 2026-12-07 指定「用灰」）。 */
-    expect(tencentToneByLabel({
+    /**
+     * ★ 2026-12-07 方案 A（用户定案）：等级门槛 → **warning（红）**。
+     * 「订阅优先 / 会员专属 / Pro Only」免费账号用不了 ⇒ 必须最刺眼。
+     */
+    expect(toneByLabel({
       id: 'x', source: 'tier', modelIds: ['x'],
       badge: { label: '订阅优先' }, timeDeclared: false, standingEligible: true, priority: 0,
-    })).toBe('neutral')
-    expect(tencentToneByLabel({
+    })).toBe('warning')
+    /** 折扣类 → info（蓝）。 */
+    expect(toneByLabel({
       id: 'y', source: 'promotion', modelIds: ['y'],
       badge: { label: '夜间折扣' }, timeDeclared: false, standingEligible: true, priority: 0,
-    })).toBe('success')
+    })).toBe('info')
   })
 })
 

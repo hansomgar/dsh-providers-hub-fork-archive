@@ -101,14 +101,20 @@ describe('★★★ isTraeMemberOnly 判据', () => {
 })
 
 describe('★★★ traeMemberOnlyCandidate 徽标', () => {
-  it('★★★ 会员专属产出徽标且 tone 必须是 success（绿）', () => {
+  it('★★★ 会员专属产出徽标且 tone 必须是 **warning（红）**', () => {
     /**
-     * ★ 用户 2026-12-03 指定：「会员专属就用绿色」。
+     * ★★★ **2026-12-07 用户改判（方案 A，推翻 2026-12-03 的「绿」）**
+     *
+     * 用户原话：
+     * > 「我基本都是免费账号使用的，所以红用于订阅优先 / 会员专属 / Pro Only
+     * >  等 warning，绿色用于限时免费 / 免费 / Free now / 限免等提醒我优先使用，
+     * >  蓝色用于夜间折扣 / 闲时折扣 / 限时折扣 / 折扣 / 错峰使用」
+     *
+     * ⇒ 判据从「活动类型」改成「**我这个免费账号能不能用**」：
+     *   会员专属**用不了** ⇒ 必须最刺眼（红红），不是绿。
      *
      * ⚠️ 宿主 `LlmModelBadge` **只有 text + tone，没有 color** ⇒ 颜色完全由
-     *   tone 决定（实测：workbuddy 上游 `Pro Only` = `#009273` → `success` → 绿；
-     *   `Free now` = `#FF0000` → `warning` → 红）。
-     *   **没有橙色档位** —— 我原先用 `#FA8C16` 被判成 warning，显示成红色，与免费撞色。
+     *   tone 决定，且**没有橙色档位**。
      */
     const p = traeMemberOnlyCandidate([5, 1, 2, 3, 100], 'kimi-k3.1-pro', isTraeMemberOnly)
     expect(p).toBeDefined()
@@ -116,31 +122,40 @@ describe('★★★ traeMemberOnlyCandidate 徽标', () => {
     expect(p!.modelIds).toEqual(['kimi-k3.1-pro'])
     expect(
       promotionTone(p!),
-      '★★★ 会员专属必须是 success（绿）—— 用户指定，且与上游 Pro Only 同色',
-    ).toBe('success')
+      '★★★ 会员专属必须是 warning（红）—— 免费账号用不了，用户 2026-12-07 改判',
+    ).toBe('warning')
   })
 
-  it('★★★ 配色方案四档必须按用户指定（绿/红/蓝/灰）', () => {
+  it('★★★ 配色方案四档必须按用户 2026-12-07 的新定案（红/绿/蓝/灰）', () => {
     /**
-     * 用户原话：
-     * > 「会员专属就用绿色，免费的就用红色，其他如闲时折扣用蓝色，一般的用灰色」
+     * ★★★ **用户 2026-12-07 改判（方案 A）**，原话：
+     * > 「我基本都是免费账号使用的，所以红用于订阅优先 / 会员专属 / Pro Only
+     * >  等 warning，绿色用于限时免费 / 免费 / Free now / 限免等提醒我优先使用，
+     * >  蓝色用于夜间折扣 / 闲时折扣 / 限时折扣 / 折扣 / 错峰使用等提示，
+     * >  其他无法分类就使用灰」
+     *
+     * 判据从「活动类型」改成「**我这个免费账号能不能用 / 该不该现在用**」。
+     *
+     * ⚠️ 注意本用例用 `label: 'x'`（认不出来的文案）⇒ 走 **hex 兜底**，
+     *    所以仍然验的是三个常量到 tone 的映射。语义表的用例见
+     *    `badge-tone-unified.spec.ts`。
      */
     const map: Record<string, string> = { success: '绿', warning: '红', info: '蓝', neutral: '灰' }
     expect(
       promotionTone({ badge: { label: 'x', color: BADGE_COLOR_TIER } }),
-      '★★★ 会员专属/等级 → 绿',
+      '★★ 绿 hex 落 success（文案认不出时按 hex 兜底）',
     ).toBe('success')
     expect(
       promotionTone({ badge: { label: 'x', color: BADGE_COLOR_FREE } }),
-      '★★★ 免费 → 红',
+      '★★ 红 hex 落 warning',
     ).toBe('warning')
     expect(
       promotionTone({ badge: { label: 'x', color: BADGE_COLOR_DISCOUNT } }),
-      '★★★ 折扣 → 蓝',
+      '★★ 蓝 hex 落 info',
     ).toBe('info')
     expect(
       promotionTone({ badge: { label: 'x' } }),
-      '★★★ 一般（无 color）→ 灰',
+      '★★ 一般（无 color、认不出文案）→ 灰',
     ).toBe('neutral')
     /** 自证四个 tone 都在映射表里 */
     for (const t of ['success', 'warning', 'info', 'neutral']) expect(map[t]).toBeDefined()

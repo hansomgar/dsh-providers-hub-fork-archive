@@ -173,7 +173,13 @@ describe('ModelLabel：自家渠道的候选行（腿 1）', () => {
     const chip = findAll(root, 'dim-jh-modelPromoChip')[0]
     expect(chip).toBeDefined()
     expect(chip.children.join('')).toBe('限时免费')
-    expect(chip.props['data-tone']).toBe('upstream')
+    /**
+     * ★★★ 2026-12-07 用户定案（方案 A）：选择器与模型弹窗**共用语义 tone**。
+     * 改前这里是 `'upstream'`（上游 hex 直上）⇒ 与弹窗的 tone 枚举不一致
+     *（实测「夜间折扣」选择器画蓝、弹窗画绿，用户报障）。
+     * 现在「夜间折扣」按语义落 success（折扣类 → 绿）。+
+     */
+    expect(chip.props['data-tone']).toBe('success')
     // ⚠️ 这条才是本次移植的目的：title 必须**长过** label，且含上游那句说明。
     expect(chip.props.title).toContain('每日赠送免费额度')
     expect(chip.props.title.length).toBeGreaterThan(chip.children.join('').length)
@@ -181,8 +187,15 @@ describe('ModelLabel：自家渠道的候选行（腿 1）', () => {
     // 名字那格保留宿主给的展示名（倍率后缀不许被我们吃掉）。
     expect(findAll(root, 'dim-jh-modelLabelName')[0]!.children.join(''))
       .toBe('Hy4 flash · x0.00→免费 FREE')
-    // 上游 hex 原样进 style，不做二次创作。
-    expect(chip.props.style).toEqual({ color: '#009273', borderColor: '#009273' })
+    /**
+     * ★★★ **2026-12-07：不再有内联 hex style**。
+     *
+     * 改前这里是 `expect(chip.props.style).toEqual({ color: '#009273', … })`
+     *（「上游 hex 原样进 style」）。用户要求「对话框选择器与模型弹窗颜色一致」
+     * ⇒ 两处统一走语义 `data-tone`，**颜色交给宿主主题 token**，
+     * 不再内联上游 hex（否则同一文案在 live 换 hex 时两处又会分叉）。
+     */
+    expect(chip.props.style, '★ 不得再内联上游 hex').toBeUndefined()
   })
 
   it('★★ 英文读者 ⇒ 同一份候选换成上游英文档（表形态真在被消费）', async () => {
