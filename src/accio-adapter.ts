@@ -99,6 +99,7 @@ import { resolveToolPairing } from './sse.js'
 // ⚠️ 目录解析的**唯一实现**在 `accio-auth.ts`（`AccioAuth.fetchModels` 用的就是它们）。
 // 本文件只再导出，**不写第二份** —— 否则就是本仓库红线「同一语义两套判据」。
 import { normalizeAccioModel, parseAccioCatalog } from './accio-auth.js'
+import { wrapFetchForErrorBody } from './error-body-capture.js'
 
 export { normalizeAccioModel, parseAccioCatalog }
 
@@ -1237,7 +1238,7 @@ export class AccioAdapter extends LlmAdapter {
   constructor(private readonly options: AccioAdapterOptions) {
     super()
     this.product = options.product ?? ACCIO
-    this.fetchImpl = options.fetchImpl ?? fetch
+    this.fetchImpl = wrapFetchForErrorBody(options.fetchImpl ?? fetch)
     this.utdid = options.utdid ?? FALLBACK_UTDID
     this.catalogGate = new RemoteCatalogGate(
       options.onCatalogLoaded === undefined ? {} : { onLoaded: options.onCatalogLoaded },

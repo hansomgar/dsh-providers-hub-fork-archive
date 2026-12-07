@@ -73,6 +73,7 @@ import {
   serializeMessages,
 } from './openai-compat.js'
 import { planSessionTitleThinking } from './session-title.js'
+import { wrapFetchForErrorBody } from './error-body-capture.js'
 
 /** 本适配器注册的 provider 路由名（等价于 `CLINE.id`）。 */
 export const PROVIDER = 'cline'
@@ -350,7 +351,7 @@ export class ClineAdapter extends LlmAdapter {
   constructor(private readonly options: ClineAdapterOptions) {
     super()
     this.product = options.product ?? CLINE
-    this.fetchImpl = options.fetchImpl ?? fetch
+    this.fetchImpl = wrapFetchForErrorBody(options.fetchImpl ?? fetch)
     this.loadModelsDev = options.loadModelsDev ?? makeClineModelsDevLoader({ fetcher: this.fetchImpl })
     // 目录落地后通知客户端重读（issue IKJVTF 的缺陷①）。回调由接线层桥接
     // （适配器拿不到 ctx），见 `ClineAdapterOptions.onCatalogLoaded`。

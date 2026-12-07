@@ -122,8 +122,43 @@ export interface TokenLedgerEntry {
   tps?: number
   /** 全程耗时（毫秒）。 */
   durationMs: number
-  /** 失败原因；成功行省略。 */
+  /** 失败原因（一句话摘要）；成功行省略。 */
   error?: string
+  /**
+   * ## 失败详情（2026-12-08，用户要求「能看出完整上游返回情况及失败原因」）
+   *
+   * 这些字段原先全被丢弃 —— 记账只取了 `error.message`，于是面板上
+   * 「失败 ⓘ」只能显示一句话，看不出是风控、额度、参数还是上游故障。
+   *
+   * ⚠️ **全部可选**：老数据 / 非 `LlmError` 的普通 `Error` 没有这些字段，
+   * 展示层必须能在缺任意子集时照常渲染（缺的不渲染那一行，不写「未知」）。
+   */
+  /** 稳定机器码（`AUTH` / `RATE_LIMIT` / `QUOTA_EXCEEDED` / `PERMISSION` …）。 */
+  errorCode?: string
+  /** 上游 HTTP 状态码。 */
+  httpStatus?: number
+  /** 上游请求追踪号（报障时给厂商看的那串）。 */
+  requestId?: string
+  /** 上游要求的重试等待（毫秒）。 */
+  retryAfterMs?: number
+  /**
+   * `cause` 链压成的一行（`a ← b ← c`）。
+   *
+   * ⚠️ **为什么必须有**：`fetch failed` 的真因**只**在 `cause` 里
+   * （本仓 9 个文件 20 处沿 cause 链找真因，见 AGENTS 的 opencode/proxy 笔记）。
+   * 只存 `error.message` 时，一条 `fetch failed` 完全无法区分
+   * DNS / TLS / 代理 / 超时。
+   */
+  errorCause?: string
+  /**
+   * 上游**原始**错误响应体（已按上限截断）。
+   *
+   * 由 `src/error-body-capture.ts` 在 fetch 层旁路捕获 —— 多数适配器
+   * 不读 body，故这里可能是空的（那时展示层整段不渲染）。
+   */
+  upstreamBody?: string
+  /** `upstreamBody` 是否因超长被截断。 */
+  upstreamBodyTruncated?: boolean
 }
 
 /** 渠道 → provider → 账号 → 模型 聚合里模型粒度的一行。 */
@@ -747,6 +782,39 @@ export function recordTokenUsage(entry: Omit<TokenLedgerEntry, 'ts'> & { ts?: nu
       ...(typeof entry.error === 'string' && entry.error.length > 0
         ? { error: entry.error.slice(0, 200) }
         : {}),
+      /**
+       * ★ **失败详情**（2026-12-08）：结构化字段 + 上游原始 body。
+       *
+       * ⚠️ 每个字段各自**独立**判空：老调用点 / 普通 `Error` 只带 `error`，
+       * 这些字段全部缺席时对象形状与改前**逐字节相同**（零回归面）。
+       *
+       * ⚠️ 长度上限与理由：
+       * - `errorCode` 64 —— 机器码，正常是个短枚举值
+       * - `requestId` 128 —— 各家追踪号长度不一，给足余量
+       * - `errorCause` 300 —— 链式压平后仍可能很长，够看清根因即可
+       * - `upstreamBody` 4096 —— 与 `error-body-capture.ts` 的捕获上限一致，
+       *   再长就是整页 HTML，塞进 500 条明细会吃掉几 MB 内存
+       */
+      ...(typeof entry.errorCode === 'string' && entry.errorCode.length > 0
+        ? { errorCode: entry.errorCode.slice(0, 64) }
+        : {}),
+      ...(Number.isInteger(entry.httpStatus)
+        ? { httpStatus: entry.httpStatus as number }
+        : {}),
+      ...(typeof entry.requestId === 'string' && entry.requestId.length > 0
+        ? { requestId: entry.requestId.slice(0, 128) }
+        : {}),
+      ...(typeof entry.retryAfterMs === 'number' && Number.isFinite(entry.retryAfterMs)
+        && entry.retryAfterMs >= 0
+        ? { retryAfterMs: Math.trunc(entry.retryAfterMs) }
+        : {}),
+      ...(typeof entry.errorCause === 'string' && entry.errorCause.length > 0
+        ? { errorCause: entry.errorCause.slice(0, 300) }
+        : {}),
+      ...(typeof entry.upstreamBody === 'string' && entry.upstreamBody.length > 0
+        ? { upstreamBody: entry.upstreamBody.slice(0, 4096) }
+        : {}),
+      ...(entry.upstreamBodyTruncated === true ? { upstreamBodyTruncated: true } : {}),
     }) as TokenLedgerEntry
     ledger.unshift(record)
     /**

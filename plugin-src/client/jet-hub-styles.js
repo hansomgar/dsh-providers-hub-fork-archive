@@ -4271,6 +4271,45 @@ col.dim-jh-ledgerColAccount { width: 12.68%; }
 }
 /* 🟠 上新类（对话框选择器 chip）：描边 + 半透明底。 */
 .dim-jh-modelPromoChip[data-accent='fresh'] { color: #f59e0b; background: color-mix(in srgb, #f59e0b 12%, transparent); border-color: color-mix(in srgb, #f59e0b 34%, transparent); }
+
+/* ══════════════════════════════════════════════════════════════════════════
+   **失败详情弹窗**（2026-12-08，用户要求「能看出完整上游返回情况及失败原因」）。
+
+   ⚠️ 本注释只能有一个开和一个闭（2026-12-06 踩过：注释失衡会让紧邻的
+      整条规则被 CSS 解析器丢弃，症状是「JS 生效、CSS 完全不生效」）。
+
+   ⚠️ 不许出现反引号（本文件是单段模板字符串，会截断整张样式表）。
+   ══════════════════════════════════════════════════════════════════════════ */
+
+/* 明细表「失败 ⓘ」格里的按钮：外观**必须像普通文字**，不能做成显眼按钮
+   —— 每行都有一个按钮会把表格变成一片按钮墙，比纯文本更吵。
+   只在悬停/聚焦时给一点反馈，表明它可点。 */
+.dim-jh-ledgerFailureBtn { padding: 0; border: 0; background: none; font: inherit; color: inherit; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 2px; }
+.dim-jh-ledgerFailureBtn:hover { text-decoration-style: solid; }
+.dim-jh-ledgerFailureBtn:focus-visible { outline: 1px solid var(--dsw-alias-brand-primary, #1677ff); outline-offset: 2px; border-radius: 2px; }
+
+.dim-jh-failureModal { width: min(760px, 92vw); max-height: 82vh; display: flex; flex-direction: column; }
+.dim-jh-failureBody { overflow-y: auto; flex: 1 1 auto; }
+
+.dim-jh-failureSection { margin-bottom: 14px; }
+.dim-jh-failureSection:last-child { margin-bottom: 0; }
+.dim-jh-failureSectionTitle { margin: 0 0 6px; font-size: 11.5px; font-weight: 600; color: var(--dsw-alias-label-tertiary, #8f959e); text-transform: none; letter-spacing: .02em; }
+
+.dim-jh-failureRow { display: flex; gap: 10px; padding: 3px 0; font-size: 12px; line-height: 18px; align-items: baseline; }
+.dim-jh-failureLabel { flex: 0 0 96px; color: var(--dsw-alias-label-tertiary, #8f959e); }
+.dim-jh-failureValue { flex: 1 1 auto; min-width: 0; color: var(--dsw-alias-label-primary, #1f2329); }
+.dim-jh-failureMono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; }
+
+/* ⚠️ 长文本**必须能换行**：上游报文常见单行几千字符，
+   不换行会撑出横向滚动条、把右侧内容推出视野。 */
+.dim-jh-failureWrap { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* 原始响应体用 pre：保留 JSON 的缩进与换行，比压成一行可读得多。
+   ⚠️ 限高 + 内部滚动：报文可能接近 4KB，直接铺开会把整个弹窗拉长。 */
+.dim-jh-failureRow .dim-jh-failureValue[style], .dim-jh-failureRow pre.dim-jh-failureValue { margin: 0; }
+pre.dim-jh-failureValue { max-height: 240px; overflow: auto; padding: 8px; border-radius: 6px; background: var(--dsw-alias-bg-layer-2, #f4f5f7); border: .5px solid var(--dsw-alias-border-l3, #e5e5e5); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.dim-jh-failureCopyHint { margin-right: auto; font-size: 11px; color: var(--dsw-alias-state-success-primary, #25803c); align-self: center; }
 `
 
 

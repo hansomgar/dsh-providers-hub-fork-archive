@@ -57,6 +57,7 @@ import {
   serializeMessages,
 } from './openai-compat.js'
 import { planSessionTitleThinking } from './session-title.js'
+import { wrapFetchForErrorBody } from './error-body-capture.js'
 
 /**
  * 档位 id 数组 → `LlmResolvedModelInfo['reasoning']`（**唯一**实现）。
@@ -697,7 +698,7 @@ export class LoomyAdapter extends LlmAdapter {
   constructor(private readonly options: LoomyAdapterOptions) {
     super()
     this.product = options.product ?? LOOMY
-    this.fetchImpl = options.fetchImpl ?? fetch
+    this.fetchImpl = wrapFetchForErrorBody(options.fetchImpl ?? fetch)
     this.fallbackIndex = new Map(this.product.fallbackModels.map((model) => [model.id, model]))
     // 目录落地后通知客户端重读（issue IKJVTF 的缺陷①）。
     this.catalogGate = new RemoteCatalogGate(

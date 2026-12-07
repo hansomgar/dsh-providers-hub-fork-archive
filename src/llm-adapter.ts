@@ -34,6 +34,7 @@ import { signRequestHuawei } from './sign.js'
 // 独立 user 消息、空 Map 不降级、`[image unavailable]` 占位符、递归深度与
 // `collectImages` 对齐）全部踩过了。**故直接复用，不另写。**
 import { collectImages, contentToText, detailFieldText, serializeMessages } from './openai-compat.js'
+import { wrapFetchForErrorBody } from './error-body-capture.js'
 
 /**
  * 重新导出共享的 `serializeMessages`（**只为了让既有调用方与测试的导入路径不变**）。
@@ -2025,7 +2026,19 @@ export class CodeArtsAdapter extends LlmAdapter {
 
   constructor(private readonly options: CodeArtsAdapterOptions) {
     super()
-    this.fetchImpl = options.fetchImpl ?? fetch
+    /**
+     * ★ **上游错误响应体的旁路捕获**（2026-12-08）。
+     *
+     * 包一层只为在**非 2xx** 时把 body 抄进当前请求的 ALS 槽（见
+     * `src/error-body-capture.ts`），对适配器完全透明：返回值仍是原始
+     * `Response`，body 未被消费，成功响应零额外开销。
+     *
+     * ⚠️ 这一处是**全仓唯一**的包装点：其余 29 个适配器的 400+ 处抛错都不必
+     * 逐个补 `await response.text()`（那既不可能一次做对，也会让「读了 body」
+     * 与「没读」分成两套行为）。未走本构造函数的通道（`undici.request`、
+     * 测试里构造后覆写的替身）不在覆盖范围内，理由见该模块头注释。
+     */
+    this.fetchImpl = wrapFetchForErrorBody(options.fetchImpl ?? fetch)
     this.chatId = options.chatId ?? crypto.randomUUID().replace(/-/g, '')
     this.sessionId = options.sessionId ?? crypto.randomUUID().replace(/-/g, '')
     /**

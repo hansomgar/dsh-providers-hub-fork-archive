@@ -1084,6 +1084,17 @@ export class QoderAdapter extends LlmAdapter {
     //    这正是修掉「宿主事后包装 fetch ⇒ 静默跳过出口代理」的关键。
     this.baselineFetch = fetch
     this.fetchImpl = options.fetchImpl ?? fetch
+    /**
+     * ⚠️⚠️ **本家刻意不包 `wrapFetchForErrorBody`**（2026-12-08）。
+     *
+     * 包装会把 `fetchImpl` 换成**新函数对象** ⇒ 下面的
+     * `hasInjectedFetchImpl`（`fetchImpl !== baselineFetch`）恒为真
+     * ⇒ 静默跳过 `fetchFor`（per-账号出口代理）⇒ 换号只换了凭据、
+     * 出口没换。这正是本文件 L2159 那段注释警告过的形态。
+     *
+     * 收益也低：本家有 3 处 `errorDetail()` 已把上游报文写进 message，
+     * 失败详情里本来就能看到上游原话。
+     */
     this.fetchFor = options.fetchFor
     this.catalogGate = new RemoteCatalogGate(
       options.onCatalogLoaded === undefined ? {} : { onLoaded: options.onCatalogLoaded },

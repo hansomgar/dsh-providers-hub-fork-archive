@@ -50,6 +50,7 @@ import {
   traePromotionCandidate,
   type ModelPromotion,
 } from './model-promotions.js'
+import { wrapFetchForErrorBody } from './error-body-capture.js'
 
 /**
  * 上游**不给**时区时的兜底（真机 32 条带 off_peak 的行里 26 条无 `time_zone`）。
@@ -793,7 +794,7 @@ export class TraeAdapter extends LlmAdapter {
   constructor(private readonly options: TraeAdapterOptions) {
     super()
     this.product = options.product ?? TRAE
-    this.fetchImpl = options.fetchImpl ?? fetch
+    this.fetchImpl = wrapFetchForErrorBody(options.fetchImpl ?? fetch)
     this.fallbackIndex = new Map(
       (this.product.fallbackModels ?? []).map((model) => [model.id, model]),
     )

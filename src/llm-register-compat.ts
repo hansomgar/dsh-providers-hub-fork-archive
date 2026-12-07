@@ -122,6 +122,78 @@ import {
   withTokenLedgerAccountContext,
 } from './token-ledger.js'
 import { channelOfOptions } from './openai-gateway/channel.js'
+import {
+  type ErrorBodyStore,
+  withErrorBodyCapture,
+} from './error-body-capture.js'
+
+/**
+ * 从抛出的错误里提取**结构化失败事实**（2026-12-08，用户要求）。
+ *
+ * ## 为什么需要
+ *
+ * 记账原先只取 `error.message` —— 而错误对象上还有 `code` / HTTP 状态 /
+ * 上游请求号 / 重试等待，全被丢掉了。用户看到「失败 ⓘ」只能读一句话，
+ * 分不清是风控、额度、参数还是上游故障。
+ *
+ * ## ⚠️ 为什么用鸭子类型而不是 `instanceof LlmError`
+ *
+ * 适配器可能来自**另一份 `dsh-llm` 实例**（宿主与插件的模块解析路径不同时，
+ * 同名类会有不同身份）⇒ `instanceof` 会假阴性，把真 `LlmError` 当成普通
+ * `Error`，静默丢掉全部结构化信息。故只按**形状**取：
+ * `LlmError` 的 `failure` 是公开的可序列化快照。
+ *
+ * ## ⚠️ `cause` 链**必须**压平
+ *
+ * `fetch failed` 的真因**只**在 `cause` 里（本仓 9 个文件 20 处沿链找真因）。
+ * 只存 message 时，一条 `fetch failed` 完全无法区分 DNS / TLS / 代理 / 超时。
+ * 这里沿链最多走 4 层并压成 `a ← b ← c`，够看清又不至于把整棵链塞进账本。
+ */
+function errorFactsOf(error: unknown): {
+  code?: string
+  status?: number
+  requestId?: string
+  retryAfterMs?: number
+  cause?: string
+} {
+  const out: ReturnType<typeof errorFactsOf> = {}
+  if (typeof error !== 'object' || error === null) return out
+  const e = error as {
+    code?: unknown
+    failure?: unknown
+    cause?: unknown
+  }
+  // LlmError 的可序列化快照优先（它把 status / requestId / retry 都归一了）。
+  const failure = typeof e.failure === 'object' && e.failure !== null
+    ? e.failure as Record<string, unknown>
+    : undefined
+  const code = failure?.code ?? e.code
+  if (typeof code === 'string' && code.length > 0) out.code = code
+  if (Number.isInteger(failure?.status)) out.status = failure?.status as number
+  if (typeof failure?.requestId === 'string' && failure.requestId.length > 0) {
+    out.requestId = failure.requestId
+  }
+  if (typeof failure?.providerRetryAfterMs === 'number'
+    && Number.isFinite(failure.providerRetryAfterMs)) {
+    out.retryAfterMs = failure.providerRetryAfterMs
+  }
+  // cause 链压平：每层取 message（或 `String(cause)`），最多 4 层。
+  const parts: string[] = []
+  let cursor: unknown = e.cause
+  for (let depth = 0; depth < 4 && cursor !== undefined && cursor !== null; depth++) {
+    const text = typeof cursor === 'object' && cursor !== null
+      && typeof (cursor as { message?: unknown }).message === 'string'
+      ? (cursor as { message: string }).message
+      : String(cursor)
+    const trimmed = text.trim()
+    if (trimmed.length > 0) parts.push(trimmed)
+    cursor = typeof cursor === 'object' && cursor !== null
+      ? (cursor as { cause?: unknown }).cause
+      : undefined
+  }
+  if (parts.length > 0) out.cause = parts.join(' ← ')
+  return out
+}
 
 /**
  * dsh-llm 对 adapter 的最小形状契约（本文件只包 `stream`，其余方法原样透传）。
@@ -282,8 +354,21 @@ export async function* recordThroughStream(
    */
   let accountId = ''
   let failure: string | undefined
+  /**
+   * ★ **本请求的上游错误响应体捕获槽**（2026-12-08）。
+   *
+   * ALS 按异步上下文隔离 ⇒ 并发请求各持一槽，不会互相覆盖
+   * （模块级「最近一次」会把 A 的失败挂到 B 上，那比没有更糟）。
+   * 实际写入发生在 fetch 包装层（`src/error-body-capture.ts`）。
+   */
+  const errorBodyStore: ErrorBodyStore = {}
+  /** catch 里取到的结构化事实；成功时全部缺席。 */
+  let failureFacts: ReturnType<typeof errorFactsOf> = {}
   try {
-    for await (const chunk of withTokenLedgerAccountContext(openStream(), accountContext)) {
+    for await (const chunk of withErrorBodyCapture(
+      withTokenLedgerAccountContext(openStream(), accountContext),
+      errorBodyStore,
+    )) {
       // 结构帧和 usage 只携带元数据，不代表模型已开始输出内容。
       if (ttftMs === 0 && isContentChunk(chunk)) ttftMs = Date.now() - meta.startedAt
       if (
@@ -322,6 +407,11 @@ export async function* recordThroughStream(
     }
   } catch (error) {
     failure = error instanceof Error ? error.message : String(error)
+    /**
+     * ★ 结构化失败事实（code / HTTP 状态 / 请求号 / 重试等待 / cause 链）。
+     * ⚠️ 必须在 throw 之前取：`throw error` 之后本栈帧不再执行。
+     */
+    failureFacts = errorFactsOf(error)
     throw error
   } finally {
     // ⚠️ finally 里记账（而不是成功分支）：cancel / 提前 return / 抛错都必须落账。
@@ -351,6 +441,20 @@ export async function* recordThroughStream(
       ...(ttftMs > 0 ? { ttftMs } : {}),
       durationMs: Date.now() - meta.startedAt,
       ...(failure !== undefined ? { error: failure } : {}),
+      /**
+       * ★ **失败详情透传**（2026-12-08）。
+       *
+       * ⚠️ 每个字段独立判空：普通 `Error` 只有 `error`，此时对象形状与改前
+       * **逐字节相同**（零回归面）。
+       */
+      ...(failureFacts.code !== undefined ? { errorCode: failureFacts.code } : {}),
+      ...(failureFacts.status !== undefined ? { httpStatus: failureFacts.status } : {}),
+      ...(failureFacts.requestId !== undefined ? { requestId: failureFacts.requestId } : {}),
+      ...(failureFacts.retryAfterMs !== undefined ? { retryAfterMs: failureFacts.retryAfterMs } : {}),
+      ...(failureFacts.cause !== undefined ? { errorCause: failureFacts.cause } : {}),
+      /** 上游原始响应体（fetch 层旁路捕获；没读到就整段省略）。 */
+      ...(errorBodyStore.body !== undefined ? { upstreamBody: errorBodyStore.body } : {}),
+      ...(errorBodyStore.truncated === true ? { upstreamBodyTruncated: true } : {}),
     })
   }
 }

@@ -72,6 +72,7 @@ import { planSessionTitleThinking } from './session-title.js'
 // `errorDetail` 各写一条判据必然漂移（IKLBSH A1）。
 import { detailFieldText, TOOL_RESULT_IMAGE_TEXT } from './openai-compat.js'
 import { readCacheTokenCount } from './cache-token-count.js'
+import { wrapFetchForErrorBody } from './error-body-capture.js'
 
 /** 本适配器注册的 provider 路由名（历史常量，等价于 `LOBSTERAI.id`）。 */
 export const PROVIDER = 'lobsterai'
@@ -999,7 +1000,7 @@ export class LobsteraiAdapter extends LlmAdapter {
   constructor(private readonly options: LobsteraiAdapterOptions) {
     super()
     this.product = options.product ?? LOBSTERAI
-    this.fetchImpl = options.fetchImpl ?? fetch
+    this.fetchImpl = wrapFetchForErrorBody(options.fetchImpl ?? fetch)
     // 目录落地后通知客户端重读（issue IKJVTF 的缺陷①）。
     this.catalogGate = new RemoteCatalogGate(
       options.onCatalogLoaded === undefined ? {} : { onLoaded: options.onCatalogLoaded },

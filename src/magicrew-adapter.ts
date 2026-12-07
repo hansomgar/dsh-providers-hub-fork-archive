@@ -73,6 +73,7 @@ import {
 import { isMagicrewApiKeyDeadError, type MagicrewCredential } from './magicrew-auth.js'
 import { fetchMagicrewCatalogModels, type MagicrewCatalogModel } from './magicrew-catalog.js'
 import { fetchMagicrewModelPoints, magicrewIsFree, magicrewRateOf } from './magicrew-credits.js'
+import { wrapFetchForErrorBody } from './error-body-capture.js'
 
 /**
  * 内联一张图片为**原始字节**的注入点（由接线层桥接 `ctx.attachments.readImage`）。
@@ -211,7 +212,7 @@ export class MagicrewAdapter extends LlmAdapter {
   constructor(options: MagicrewAdapterOptions = {}) {
     super()
     this.product = options.product ?? MAGICREW
-    this.fetchImpl = options.fetchImpl ?? fetch
+    this.fetchImpl = wrapFetchForErrorBody(options.fetchImpl ?? fetch)
     this.warnImpl = options.warn ?? ((message: string) => { console.warn(message) })
     this.nowImpl = options.now ?? (() => Date.now())
     this.resolveCredentialImpl = options.resolveCredential ?? (async () => undefined)

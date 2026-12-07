@@ -125,6 +125,7 @@ import {
 } from './zcode-diagnostics.js'
 import { planSessionTitleThinking } from './session-title.js'
 import { sessionBalanceEnabled } from './session-balance.js'
+import { wrapFetchForErrorBody } from './error-body-capture.js'
 
 /** 本适配器注册的 provider 路由名（等价于 `ZCODE.id`）。 */
 export const PROVIDER = 'zcode'
@@ -402,7 +403,7 @@ export class ZcodeAdapter extends LlmAdapter {
   constructor(private readonly options: ZcodeAdapterOptions) {
     super()
     this.product = options.product ?? ZCODE
-    this.fetchImpl = options.fetchImpl ?? fetch
+    this.fetchImpl = wrapFetchForErrorBody(options.fetchImpl ?? fetch)
     this.fallbackIndex = new Map(this.product.fallbackModels.map((model) => [model.id, model]))
     this.gate = options.gate ?? new ModelGate({
       serialize: this.product.serializeUpstream,

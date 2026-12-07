@@ -99,6 +99,7 @@ import {
   type AstudioAuth,
   type AstudioRefreshOutcome,
 } from './astudio-auth.js'
+import { wrapFetchForErrorBody } from './error-body-capture.js'
 
 /** 本适配器拥有的 provider 路由名（= `ASTUDIO.id`，纯小写无连字符）。 */
 export const PROVIDER = 'astudio'
@@ -214,7 +215,7 @@ export class AstudioAdapter extends LlmAdapter {
   constructor(private readonly options: AstudioAdapterOptions = {}) {
     super()
     this.product = options.product ?? ASTUDIO
-    this.fetchImpl = options.fetchImpl ?? fetch
+    this.fetchImpl = wrapFetchForErrorBody(options.fetchImpl ?? fetch)
     this.warnImpl = options.warn ?? ((message: string) => { console.warn(message) })
     this.nowImpl = options.now ?? (() => Date.now())
     this.resolveCredentialImpl = options.resolveCredential

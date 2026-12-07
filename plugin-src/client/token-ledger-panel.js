@@ -553,3 +553,127 @@ export function filterChannelsBySelection(channels, selected) {
   if (selected === null) return channels ?? [];
   return (channels ?? []).filter((c) => c?.channel === selected);
 }
+
+/**
+ * **失败详情**的分段构造（2026-12-08，用户需求）。
+ *
+ * ## 为什么单独抽成纯函数
+ *
+ * 详情弹窗是本仓第一处「要展示任意长、任意结构文本」的地方，
+ * 判据（哪些行该出现 / 缺字段怎么降级 / 长文本怎么截）一旦写在组件里，
+ * 就再也测不动（本仓单测环境没有 react）。这里全部返回**数据结构**，
+ * 组件只负责把结构画出来。
+ *
+ * ## ⚠️ 缺字段的降级原则
+ *
+ * 每一行**各判各的**：缺哪个就**不渲染那一行**，绝不写「未知」/「-」
+ * 占位。理由与 token 的 `—` 同纪律 —— 占位符会让用户以为「查了，是空」，
+ * 而真相是「这个渠道/这条老数据没有该项」。
+ *
+ * @param entry 账本明细行
+ * @returns 段落数组；每段 { title, rows }，row 为 { label, value, mono?, wrap?, pre? }
+ */
+export function failureDetailSections(entry) {
+  if (!entry || typeof entry !== 'object') return []
+  /** 没有 error 字段 = 成功行，没有详情可看。 */
+  if (typeof entry.error !== 'string' || entry.error.length === 0) return []
+
+  const sections = []
+
+  /** ① 结论：一句话原因（最能回答「为什么失败」）。 */
+  sections.push({
+    title: '失败原因',
+    rows: [{ label: '原因', value: entry.error, wrap: true }],
+  })
+
+  /** ② 结构化事实：各判各的，缺的不出现。 */
+  const facts = []
+  if (typeof entry.errorCode === 'string' && entry.errorCode.length > 0) {
+    facts.push({ label: '错误码', value: entry.errorCode, mono: true })
+  }
+  if (typeof entry.httpStatus === 'number' && Number.isFinite(entry.httpStatus)) {
+    facts.push({ label: 'HTTP 状态', value: String(entry.httpStatus), mono: true })
+  }
+  if (typeof entry.requestId === 'string' && entry.requestId.length > 0) {
+    facts.push({ label: '上游请求号', value: entry.requestId, mono: true, wrap: true })
+  }
+  if (typeof entry.retryAfterMs === 'number' && Number.isFinite(entry.retryAfterMs)
+    && entry.retryAfterMs >= 0) {
+    facts.push({ label: '上游要求等待', value: formatRetryAfter(entry.retryAfterMs) })
+  }
+  if (facts.length > 0) sections.push({ title: '上游信息', rows: facts })
+
+  /** ③ cause 链：fetch failed 的真因只在这里。 */
+  if (typeof entry.errorCause === 'string' && entry.errorCause.length > 0) {
+    sections.push({
+      title: '底层原因（cause 链）',
+      rows: [{ label: '链路', value: entry.errorCause, wrap: true }],
+    })
+  }
+
+  /** ④ 请求上下文：定位「哪家、哪个号、多久」。 */
+  const context = []
+  if (typeof entry.provider === 'string' && entry.provider.length > 0) {
+    context.push({ label: '供应商', value: entry.provider, mono: true })
+  }
+  if (typeof entry.model === 'string' && entry.model.length > 0) {
+    context.push({ label: '模型', value: entry.model, mono: true, wrap: true })
+  }
+  context.push({
+    label: '账号',
+    value: typeof entry.accountId === 'string' && entry.accountId.length > 0
+      ? entry.accountId
+      : '未归属',
+    mono: true,
+    wrap: true,
+  })
+  if (typeof entry.durationMs === 'number' && Number.isFinite(entry.durationMs)) {
+    context.push({ label: '耗时', value: formatDuration(entry.durationMs) })
+  }
+  if (typeof entry.ts === 'number' && Number.isFinite(entry.ts) && entry.ts > 0) {
+    context.push({ label: '发起时刻', value: formatEntryTime(entry.ts) })
+  }
+  sections.push({ title: '请求上下文', rows: context })
+
+  /** ⑤ 上游原始响应体（可能没有 —— 多数适配器不读 body）。 */
+  if (typeof entry.upstreamBody === 'string' && entry.upstreamBody.length > 0) {
+    sections.push({
+      title: entry.upstreamBodyTruncated === true
+        ? '上游原始返回（已截断）'
+        : '上游原始返回',
+      rows: [{ label: '', value: entry.upstreamBody, pre: true }],
+    })
+  }
+
+  return sections
+}
+
+/** 重试等待的人类可读形式：45 秒 / 2 分 30 秒。 */
+function formatRetryAfter(ms) {
+  const seconds = Math.max(0, Math.round(ms / 1000))
+  if (seconds < 60) return seconds + ' 秒'
+  const minutes = Math.floor(seconds / 60)
+  const rest = seconds % 60
+  return rest === 0 ? minutes + ' 分钟' : minutes + ' 分 ' + rest + ' 秒'
+}
+
+/**
+ * 详情全文（供「复制」按钮用）：把分段结构摊平成可粘贴的纯文本。
+ *
+ * ⚠️ 复制内容要**自包含** —— 用户通常是把这段贴给上游或贴给维护者，
+ * 少了渠道/时间就无从对照。
+ */
+export function failureDetailText(entry) {
+  const sections = failureDetailSections(entry)
+  if (sections.length === 0) return ''
+  const out = []
+  for (const section of sections) {
+    out.push('## ' + section.title)
+    for (const row of section.rows) {
+      const label = typeof row.label === 'string' ? row.label.trim() : ''
+      out.push(label.length > 0 ? label + ': ' + row.value : row.value)
+    }
+    out.push('')
+  }
+  return out.join(String.fromCharCode(10)).trim()
+}

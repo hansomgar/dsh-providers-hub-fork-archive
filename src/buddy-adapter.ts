@@ -86,6 +86,7 @@ import { readCacheTokenCount } from './cache-token-count.js'
 //    否则排查时会把「无账号」误判成「上游故障」。
 //    契约单独成文件是为了避免「渠道层 import 工具层」的反向依赖。
 import { classifyNativeAbort, NativeSearchCodes, WebNativeError, type NativeSource } from './native-search-contract.js'
+import { wrapFetchForErrorBody } from './error-body-capture.js'
 
 /**
  * CodeBuddy（中国版）的 chat completions 基址。
@@ -2105,7 +2106,7 @@ export class BuddyAdapter extends LlmAdapter {
     super()
     // 默认 CodeBuddy，保证既有行为完全不变。
     this.product = options.product ?? CODEBUDDY
-    this.fetchImpl = options.fetchImpl ?? fetch
+    this.fetchImpl = wrapFetchForErrorBody(options.fetchImpl ?? fetch)
     this.sessionId = options.sessionId ?? crypto.randomUUID().replace(/-/g, '')
     // ⚠️ 闸门时钟可注入（**不是**测试专用开关）：`refreshCatalog` 的「距上次
     // 拉取 ≥10 秒才重试」是一条**基于时间**的契约，而闸门的 `now` 默认取墙钟。

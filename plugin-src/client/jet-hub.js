@@ -197,6 +197,8 @@ import {
   channelOrder,
   isCacheHitRateLow,
   entryTokenText,
+  failureDetailSections,
+  failureDetailText,
   formatDuration,
   formatEntryTime,
   formatTps,
@@ -4660,6 +4662,129 @@ const LEDGER_ENTRY_CSV_COLUMNS = Object.freeze([
 ]);
 
 /**
+ * ★ **失败详情弹窗**（2026-12-08，用户要求「能看出完整上游返回情况及失败原因」）。
+ *
+ * ## 为什么是弹窗而不是 tooltip
+ *
+ * 原生 `title` 的三个硬限制正好挡住这次需求：不能复制、长文本被截断、
+ * 鼠标一移就消失。而失败详情天然是「长、需要逐字看、需要贴给别人」。
+ *
+ * ## 结构完全由纯函数决定
+ *
+ * 分段（`failureDetailSections`）与复制文本（`failureDetailText`）都在
+ * `./token-ledger-panel.js` —— 那里能单测，组件只负责把结构画出来。
+ * ⚠️ 不要在组件里加「哪些字段该显示」的判断：同一语义两套判据必然漂移。
+ *
+ * ## ⚠️ 为什么拆成小函数而不是一层套一层的 createElement
+ *
+ * 首版把 `sections.map(... rows.map(...))` 全内联成表达式，括号深到数不清，
+ * 漏一个 `)` 就会让整个客户端产物**编译失败**（esbuild 只报文件末尾）。
+ * ⇒ 每一层各自命名，括号深度恒定。
+ *
+ * @param {{ entry: object, onClose: Function }} props
+ */
+function LedgerFailureDialog({ entry, onClose }) {
+  const sections = failureDetailSections(entry);
+  /** 复制反馈：idle → copied / failed（2 秒后回落）。 */
+  const [copyState, setCopyState] = React.useState('idle');
+  React.useEffect(() => {
+    if (copyState === 'idle') return undefined;
+    const timer = setTimeout(() => setCopyState('idle'), 2000);
+    return () => clearTimeout(timer);
+  }, [copyState]);
+
+  const copyAll = () => {
+    const text = failureDetailText(entry);
+    /**
+     * ⚠️ `navigator.clipboard` 在**非安全上下文**（http 非 localhost）下不存在
+     * ⇒ 必须判空并如实报失败，否则按钮点了毫无反应（用户会以为坏）。
+     */
+    const clipboard = typeof navigator === 'object' && navigator !== null ? navigator.clipboard : undefined;
+    if (clipboard === undefined || typeof clipboard.writeText !== 'function') {
+      setCopyState('failed');
+      return;
+    }
+    clipboard.writeText(text).then(
+      () => setCopyState('copied'),
+      () => setCopyState('failed'),
+    );
+  };
+
+  const renderRow = (row, rowIndex) => {
+    const labelNode = typeof row.label === 'string' && row.label.length > 0
+      ? React.createElement('span', { className: 'dim-jh-failureLabel' }, row.label)
+      : null;
+    const valueClass = [
+      'dim-jh-failureValue',
+      row.mono === true ? 'dim-jh-failureMono' : '',
+      row.wrap === true ? 'dim-jh-failureWrap' : '',
+    ].filter(Boolean).join(' ');
+    const valueNode = React.createElement(
+      row.pre === true ? 'pre' : 'span',
+      { className: valueClass },
+      row.value,
+    );
+    return React.createElement('div', {
+      key: rowIndex,
+      className: 'dim-jh-failureRow',
+    }, labelNode, valueNode);
+  };
+
+  const renderSection = (section, sectionIndex) => React.createElement('section', {
+    key: sectionIndex,
+    className: 'dim-jh-failureSection',
+  },
+    React.createElement('h4', { className: 'dim-jh-failureSectionTitle' }, section.title),
+    section.rows.map(renderRow));
+
+  const subtitle = typeof entry?.provider === 'string' && entry.provider.length > 0
+    ? entry.provider
+    : '未知渠道';
+
+  const headNode = React.createElement('div', { className: 'dim-jh-modalHead' },
+    React.createElement('div', { className: 'dim-jh-modalTitle' },
+      React.createElement('strong', null, '失败详情'),
+      React.createElement('span', { className: 'dim-jh-modalSubtitle' }, subtitle)),
+    React.createElement('button', {
+      className: 'dim-jh-btn',
+      onClick: onClose,
+      title: '关闭',
+    }, '×'));
+
+  const bodyNode = React.createElement('div', {
+    className: 'dim-jh-modalBody dim-jh-failureBody',
+  }, sections.map(renderSection));
+
+  const copyHint = copyState === 'copied'
+    ? '已复制到剪贴板'
+    : copyState === 'failed' ? '复制失败：当前环境不允许访问剪贴板' : '';
+
+  const actionsNode = React.createElement('div', { className: 'dim-jh-modalActions' },
+    React.createElement('span', { className: 'dim-jh-failureCopyHint' }, copyHint),
+    React.createElement('button', {
+      className: 'dim-jh-btn',
+      type: 'button',
+      onClick: copyAll,
+    }, '复制全部'),
+    React.createElement('button', {
+      className: 'dim-jh-btn dim-jh-btnPrimary',
+      type: 'button',
+      onClick: onClose,
+    }, '关闭'));
+
+  return React.createElement('div', {
+    className: 'dim-jh-modalOverlay',
+    onClick: (event) => { if (event.target === event.currentTarget) onClose(); },
+  },
+    React.createElement('div', {
+      className: 'dim-jh-modal dim-jh-failureModal',
+      role: 'dialog',
+      'aria-modal': 'true',
+      'aria-label': '失败详情',
+    }, headNode, bodyNode, actionsNode));
+}
+
+/**
  * Token 用量面板。
  *
  * ## 两种外壳（`chrome`）
@@ -4712,6 +4837,17 @@ function TokenLedgerPanel({ rpcCall, onClose, chrome = 'modal' }) {
   const [entryStatus, setEntryStatus] = React.useState('all');
   const [entrySort, setEntrySort] = React.useState('newest');
   const [entryPage, setEntryPage] = React.useState(1);
+  /**
+   * ★ **失败详情弹窗当前展示的那条明细**（`null` = 关闭）。
+   *
+   * ⚠️ 存**整个 entry 对象**而不是只存 `error` 字符串：详情要用到
+   * provider / model / accountId / 耗时 / 上游 body 等一整套字段，
+   * 只存 message 会把「结构化」重新降级成一团文本。
+   *
+   * ⚠️ entry 是账本里的 frozen 快照（`Object.freeze`），保存引用安全
+   * —— 不会被后续请求原地改写。
+   */
+  const [failureDetail, setFailureDetail] = React.useState(null);
 
   const load = React.useCallback(async () => {
     setPhase('loading');
@@ -5340,11 +5476,26 @@ function TokenLedgerPanel({ rpcCall, onClose, chrome = 'modal' }) {
         React.createElement('td', null, formatTtft(entry)),
         React.createElement('td', null, formatTps(entry)),
         React.createElement('td', null, formatDuration(entry.durationMs)),
+        /**
+         * ⚠️ **失败格改成按钮**（2026-12-08，用户要求「能看出完整上游返回情况及失败原因」）。
+         *
+         * 改前只挂一个原生 title：不能复制、长文本被截断、几秒后消失，
+         * 而账本当时也只存了 error.message 一句 —— 两重受限。
+         * 现在点击打开详情弹窗（结构化分段 + 一键复制）。
+         *
+         * ⚠️ 成功行仍是纯文本：没有可看的详情，做成按钮是假入口。
+         */
         React.createElement('td', {
           className: entry.error !== undefined ? 'dim-jh-ledgerError' : 'dim-jh-ledgerSuccess',
-          title: entry.error !== undefined ? entry.error : '请求成功',
-          'aria-label': entry.error !== undefined ? '失败详情：' + entry.error : '请求成功',
-        }, entry.error !== undefined ? '失败 ⓘ' : '成功 ✓')))))),
+        }, entry.error !== undefined
+          ? React.createElement('button', {
+            className: 'dim-jh-ledgerFailureBtn',
+            type: 'button',
+            title: '查看完整失败详情（含上游返回）',
+            'aria-label': '查看失败详情',
+            onClick: () => setFailureDetail(entry),
+          }, '失败 ⓘ')
+          : '成功 ✓')))))),
       React.createElement('div', { className: 'dim-jh-ledgerPagination' },
         React.createElement('span', null, `第 ${safeEntryPage} / ${entryPageCount} 页，每页 50 条`),
         React.createElement('button', {
@@ -5354,7 +5505,25 @@ function TokenLedgerPanel({ rpcCall, onClose, chrome = 'modal' }) {
         React.createElement('button', {
           className: 'dim-jh-btn', disabled: safeEntryPage >= entryPageCount,
           onClick: () => setEntryPage((page) => Math.min(entryPageCount, page + 1)),
-        }, '下一页')));
+        }, '下一页')),
+      /**
+       * ★ **失败详情弹窗**（2026-12-08）。
+       *
+       * ⚠️ 挂在这里（`key: 'entries'` 那个 div 的最后一个子节点）而不是两个外壳
+       * 分支里，理由是**不动脆弱的 modal 窗口**：
+       * `token-ledger-panel.spec.ts` 用
+       * `client.slice(modalIdx, client.indexOf('dim-jh-modalBody', modalIdx))`
+       * 切窗口断言 modal 开头那段 JSX —— 往里加节点会让窗口内容变化。
+       * 挂在 `renderEntries` 里则两种外壳**自动共用**（它们都调这个函数），
+       * 且弹窗是 `position: fixed` 遮罩，挂在哪一层都不影响视觉。
+       *
+       * ⚠️ 空态分支（上面 `visibleEntries.length === 0`）**不挂**：
+       * 没有明细行就没有可点开的失败格，挂上去是永远打不开的死节点。
+       */
+      failureDetail === null ? null : React.createElement(LedgerFailureDialog, {
+        entry: failureDetail,
+        onClose: () => setFailureDetail(null),
+      }));
   };
 
   // ── 历史视图（第 4 期）：数据源是落盘日聚合，重启保留 ──
