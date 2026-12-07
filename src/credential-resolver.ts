@@ -1252,6 +1252,27 @@ export function createCredentialResolver<TCredential>(
               ...(deps.pool.strictManualOrder?.(providerId) === true ? { strictManualOrder: true } : {}),
               ...(freeStartId === undefined ? {} : { rotationStartId: freeStartId }),
               ...(enabledAccountIdsFree === undefined ? {} : { enabledAccountIds: enabledAccountIdsFree }),
+              /**
+               * ★★★ **免费模型分支也必须认「同档次内循环请求」**（2026-12-07 排查补漏）。
+               *
+               * ## 缺陷
+               *
+               * 本分支原先只传 `allowPermanent` / `strictManualOrder` / 起点，
+               * **完全没有** `sameTierRoundRobin` 与 `highestCreditFirst`
+               * ⇒ 只要走到免费模型路径，循环开关就静默失效（与 codearts 那次同型）。
+               *
+               * 判据与下方 ② 正式编排**逐字同源**：开关开 + 无显式起点才生效。
+               *
+               * ⚠️ 免费模型**不推进游标**（见下方 caller），故这里只影响「选谁」，
+               *    不会把免费路径的号写进按档游标、污染主路径。
+               */
+              ...(deps.pool.sameTierRoundRobin?.(providerId) === true && freeStartId === undefined
+                ? { sameTierRoundRobin: true }
+                : {}),
+              ...(deps.pool.sameTierRoundRobin?.(providerId) === true && freeStartId === undefined
+                && deps.pool.highestCreditFirst?.(providerId) === true
+                ? { highestCreditFirst: true }
+                : {}),
             })
             if (freePicked.ok) {
               /**
