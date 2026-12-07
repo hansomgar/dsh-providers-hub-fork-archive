@@ -4144,11 +4144,19 @@ col.dim-jh-ledgerColAccount { width: 12.68%; }
    - ⚠️ 绝不能再用 --dsw-alias-status-*（那三个变量不存在）。
    ══════════════════════════════════════════════════════════════════════════ */
 .dim-jh-modelPromoChip[data-tone='neutral'] { color: var(--dsw-alias-label-secondary, #b4b4b8); background: color-mix(in srgb, var(--dsw-alias-label-secondary, #b4b4b8) 12%, transparent); border-color: color-mix(in srgb, var(--dsw-alias-label-secondary, #b4b4b8) 24%, transparent); }
-/* 🟢 success：免费类（限时免费 / 免费 / Free now）—— 与弹窗同色 #009273。 */
+/* 🟢 success：免费类（限时免费 / 免费 / Free now）—— 与弹窗同色 #009273。
+   ⚠️ token 用 state-success-primary（= static-green-500 #22c55e）。 */
 .dim-jh-modelPromoChip[data-tone='success'] { color: var(--dsw-alias-state-success-primary, #009273); background: color-mix(in srgb, var(--dsw-alias-state-success-primary, #009273) 14%, transparent); border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary, #009273) 34%, transparent); }
-/* 🔴 warning：等级门槛（订阅优先 / 会员专属 / Pro Only）—— 与弹窗同色 #d93026。 */
-.dim-jh-modelPromoChip[data-tone='warning'] { color: var(--dsw-alias-state-warn-primary, #d93026); background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d93026) 14%, transparent); border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d93026) 34%, transparent); }
-/* 🔵 info：折扣类（夜间折扣 / 闲时折扣 / 限时折扣 / 错峰）—— 与弹窗同色 #2f7cf6。 */
+/* 🔴 warning：等级门槛（订阅优先 / 会员专属 / Pro Only）—— 真正的红。
+   ⚠️⚠️ 必须用 state-error-primary（= static-red-600 #ec1313）。
+       **不能用 state-warn-primary** —— 那个 token 指向 static-amber-500 #f59e0b，
+       是**琥珀橙色**（用户 2026-12-07 报障「怎么有橙色了，不是红色」）。
+   ⚠️ 兜底 hex 用 #d93026（与弹窗 modelPromoBadge 的 warning 同色）。 */
+.dim-jh-modelPromoChip[data-tone='warning'] { color: var(--dsw-alias-state-error-primary, #d93026); background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #d93026) 14%, transparent); border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary, #d93026) 34%, transparent); }
+/* 🔵 info：折扣类（夜间折扣 / 闲时折扣 / 限时折扣 / 错峰）—— 真正的蓝。
+   ⚠️ 必须用 state-business-primary（= static-deepseek-500 #4176e6；偏品牌蓝）。
+       **不能用 state-warn-***：那是琥珀。也不用 label-tertiary：那是灰。
+   ⚠️ 兜底 hex 用 #2f7cf6（与弹窗 modelPromoBadge 的 info 同色）。 */
 .dim-jh-modelPromoChip[data-tone='info'] { color: var(--dsw-alias-state-business-primary, #2f7cf6); background: color-mix(in srgb, var(--dsw-alias-state-business-primary, #2f7cf6) 14%, transparent); border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary, #2f7cf6) 34%, transparent); }
 /* 旧入口 data-tone=upstream：保留兼容，与 success 同色。
    ⚠️ 2026-12-07 起选择器已改用 promotionTone 四档，本档只为外部嵌入方保留。 */

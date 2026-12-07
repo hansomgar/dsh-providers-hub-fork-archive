@@ -112,6 +112,72 @@ describe('★★★ chip 四档颜色必须真的生效', () => {
   })
 })
 
+describe('★★★ token 选择必须对（不能只看「有颜色」）', () => {
+  /**
+   * ## 用户第二次报障
+   *
+   * > 「怎么颜色不对呀？你之前不是说宿主不支持橙色吗？现在怎么有橙色了。
+   * >  然后颜色也不是红色跟蓝色呀」
+   *
+   * 根因：**变量名对了，但 token 选错了**。宿主 asar 里的真实指向：
+   *
+   * | token | 指向 | 色值 | 视觉 |
+   * |---|---|---|---|
+   * | state-success-primary | static-green-500 | #22c55e | 绿 |
+   * | **state-warn-primary** | **static-amber-500** | **#f59e0b** | **琥珀橙** |
+   * | state-error-primary | static-red-600 | #ec1313 | 红 |
+   * | state-business-primary | static-deepseek-500 | #4176e6 | 蓝 |
+   *
+   * ⇒ 「有颜色」不等于「颜色对」：`state-warn-primary` 名字像警告色，
+   *   实际是**琥珀橙**。红色必须用 `state-error-primary`。
+   */
+  it('★★★ warning 档必须用 state-error-primary（红），不得用 state-warn-primary（琥珀）', () => {
+    const rule = ruleOf(".dim-jh-modelPromoChip[data-tone='warning']")
+    expect(
+      rule,
+      '★★★ state-warn-primary = static-amber-500 #f59e0b，是橙色不是红色（用户报障）',
+    ).not.toContain('--dsw-alias-state-warn-primary')
+    expect(
+      rule,
+      '★★★ 红色必须用 state-error-primary（= static-red-600 #ec1313）',
+    ).toContain('--dsw-alias-state-error-primary')
+  })
+
+  it('★★★ info 档必须用 state-business-primary（蓝）', () => {
+    const rule = ruleOf(".dim-jh-modelPromoChip[data-tone='info']")
+    expect(rule).toContain('--dsw-alias-state-business-primary')
+    /** 反向：不得用琥珀（那是 warning 的坑）。 */
+    expect(rule).not.toContain('--dsw-alias-state-warn')
+  })
+
+  it('★★★ success 档必须用 state-success-primary（绿）', () => {
+    const rule = ruleOf(".dim-jh-modelPromoChip[data-tone='success']")
+    expect(rule).toContain('--dsw-alias-state-success-primary')
+    /**
+     * ⚠️ **反向断言必留**：只断言「含正确的 token」是**无牙**的 ——
+     *    把 token 换成红色而**保留**原字符串里的 success 字样时打不中（变异实测）。
+     *    ⇒ 必须同时断言「不含其它三色 token」。
+     */
+    for (const wrong of ['state-error-primary', 'state-warn-primary', 'state-business-primary']) {
+      expect(rule, '★★ success 档不得用 ' + wrong).not.toContain(wrong)
+    }
+  })
+
+  it('★★★ 全部 chip 规则里不得出现 state-warn-primary（那会画成橙色）', () => {
+    /**
+     * ⚠️ 这条是**全局**判据：只要 chip 相关规则里出现 state-warn-primary，
+     *    就一定有某一档会画成琥珀橙。
+     */
+    const chipRules = CSS_NO_COMMENTS.split('\n')
+      .filter((l) => /modelPromoChip/.test(l))
+      .join('\n')
+    expect(
+      chipRules,
+      '★★★ chip 不得用 state-warn-primary（= static-amber-500 #f59e0b 琥珀橙）',
+    ).not.toContain('--dsw-alias-state-warn-primary')
+  })
+})
+
 describe('★★★ 反证：记录「为什么只坏三档」', () => {
   it('★★★ neutral 用的变量宿主有，其余三个没有（这是缺陷被误判的原因）', () => {
     /**

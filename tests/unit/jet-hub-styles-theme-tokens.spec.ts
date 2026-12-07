@@ -84,6 +84,14 @@ describe('★ Jet Hub 语义色走主题变量', () => {
      *    保证两处颜色一致（用户 2026-12-07 要求）。
      */
     '--dsw-alias-label-secondary|#b4b4b8',
+    /**
+     * ★ 2026-12-07 二次修正：`warning` 档必须用 **state-error-primary**。
+     *
+     * ⚠️ `state-warn-primary` 指向 `static-amber-500` = **#f59e0b 琥珀橙**，
+     *    而用户要的是**红色**（这是「怎么有橙色了」那次报障的根因）。
+     * ⚠️ 兜底 #d93026 与 `.dim-jh-modelPromoBadge` 的 warning 同色。
+     */
+    '--dsw-alias-state-error-primary|#d93026',
     '--dsw-alias-state-success-primary|#009273',
     '--dsw-alias-state-warn-primary|#d93026',
     '--dsw-alias-state-business-primary|#2f7cf6',
