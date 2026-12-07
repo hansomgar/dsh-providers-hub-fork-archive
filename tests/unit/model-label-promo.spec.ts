@@ -343,7 +343,30 @@ describe('ModelLabel：外来渠道的行必须保住宿主徽标（腿 2）', (
     expect(m.hostBadgeToneOf('warning')).toBe('warning')
   })
 
-  it('★★ placement=trigger ⇒ 徽标在名字**前面**（宿主 trigger 行的排法，PR #110 审计 P1-1）', async () => {
+  it('★★★ placement=trigger ⇒ 徽标也在名字**后面**（2026-12-07 用户定案，推翻 PR #110 P1-1）', async () => {
+    /**
+     * ## 用户报障
+     *
+     * > 「为什么 codebuddy 的 deepseek 模型徽标是在左边，其他供应商跟模型都是在右边。
+     * >  把它统一到右边来」
+     *
+     * ## 根因不只是「跟不跟宿主」
+     *
+     * 本文件有**两条渲染腿**，旧实现各有一套顺序规则：
+     *
+     * | 腿 | 旧顺序 |
+     * |---|---|
+     * | 腿 1（自家 live 候选）| **硬编码** `[名字, chip]` ⇒ 右 |
+     * | 腿 2（宿主 badge）| 按 placement ⇒ trigger 时 **左** |
+     *
+     * ⇒ 同一个 CodeBuddy 列表里徽标时左时右（用户截图正是这个现象）。
+     *
+     * ## 现在的规则
+     *
+     * **一律「名字 → 徽标」**，两条腿同源。
+     * ⚠️ 已知代价：输入框上方那行与宿主**原生外部渠道**的排法不同。
+     *    这是用户明确要求的取舍 —— 一致性优先于「跟宿主」。
+     */
     vi.stubGlobal('navigator', { language: 'en-US' })
     const m = await registerWith({})
     created.length = 0
@@ -353,12 +376,12 @@ describe('ModelLabel：外来渠道的行必须保住宿主徽标（腿 2）', (
       placement: 'trigger',
       rpcCall: countingRpc(),
     }) as unknown as Node
-    // 直接断言**子节点顺序**：第一枚是 chip、第二枚是名字。
+    // 直接断言**子节点顺序**：第一枚是名字、第二枚是 chip。
     const kids = (root.children ?? []) as Node[]
     expect(kids).toHaveLength(2)
-    expect(kids[0]!.props?.className).toBe('dim-jh-modelPromoChip')
-    expect(kids[1]!.props?.className).toBe('dim-jh-modelLabelName')
-    expect(kids[1]!.children.join('')).toBe('Some Model')
+    expect(kids[0]!.props?.className).toBe('dim-jh-modelLabelName')
+    expect(kids[1]!.props?.className).toBe('dim-jh-modelPromoChip')
+    expect(kids[0]!.children.join('')).toBe('Some Model')
   })
 
   it('★★ placement=option ⇒ 名字在徽标前面（下拉候选行的排法，与上一条成对）', async () => {

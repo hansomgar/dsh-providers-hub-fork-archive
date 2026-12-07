@@ -281,13 +281,20 @@ export function ModelLabel(props) {
      * `#1E90FF`，选择器画蓝、弹窗画绿）。
      * ⇒ 现在统一走 `promotionTone`（语义优先、RGB 兜底），不再内联 hex。
      */
-    return React.createElement('span', { className: 'dim-jh-modelLabel' },
+    /**
+     * ⚠️⚠️ **必须走 `orderBadgeParts`**（2026-12-07 修复「徽标位置不一致」）。
+     *
+     * 改前这里是**硬编码** `[名字, chip]`，而腿 2 走 `orderBadgeParts` ——
+     * 两条腿各有一套顺序规则 ⇒ 同一个列表里徽标时左时右（用户报障）。
+     * ⇒ 现在两条腿**同源**调用同一个排序函数，将来改顺序只需改那一处。
+     */
+    return React.createElement('span', { className: 'dim-jh-modelLabel' }, ...orderBadgeParts(props.placement,
       React.createElement('span', { className: 'dim-jh-modelLabelName' }, String(model.name ?? '')),
       React.createElement('span', {
         className: 'dim-jh-modelPromoChip',
         'data-tone': hostBadgeToneOf(promotionTone(selected)),
         ...(tooltip.length > 0 ? { title: tooltip } : {}),
-      }, label));
+      }, label)));
   }
 
   // 腿 2：**只有外来渠道**才画宿主目录里的那枚 badge（见上：自家渠道回落
@@ -303,19 +310,44 @@ export function ModelLabel(props) {
 }
 
 /**
- * 名字与徽标的**先后顺序**必须跟宿主走（PR #110 对抗审计 P1-1）。
+ * 名字与徽标的**先后顺序**：**一律「名字 → 徽标」**（2026-12-07 用户定案）。
  *
- * ⚠️ 宿主 `@deepseek-ai/dsh-client-ui-model-selection` 在两处的排法**相反**：
- * · `placement: 'trigger'`（输入框上方那一行）⇒ **徽标在名字前面**；
- * · `placement: 'option'`（下拉菜单里的候选行）⇒ **徽标在名字后面**。
- * 本插件占的是 single 槽、替**全部** provider 画这一行（不只自家），所以若一律
- * 「名字→徽标」，外来渠道在 trigger 行就会从「名前」漂到「名后」= 视觉回归。
- * `placement` 缺省（宿主老版本 / 替身）⇒ 按 `'option'` 排，与历史行为一致。
+ * ## ⚠️⚠️ 这里推翻了 PR #110 审计 P1-1 的旧约定
+ *
+ * 旧约定是「跟随宿主」：宿主 `@deepseek-ai/dsh-client-ui-model-selection`
+ * 在 `placement: 'trigger'`（输入框上方那行）把**徽标放在名字前面**，
+ * `placement: 'option'`（下拉候选行）则在后面 ⇒ 我们跟随以避免视觉漂移。
+ *
+ * ## 为什么必须改（用户报障）
+ *
+ * > 「为什么 codebuddy 的 deepseek 模型徽标是在左边，其他供应商跟模型都是在右边。
+ * >  把它统一到右边来」
+ *
+ * 根因不只是「跟不跟宿主」，而是本文件**两条渲染腿的顺序处理不一致**：
+ *
+ * | 腿 | 触发 | 旧顺序 |
+ * |---|---|---|
+ * | 腿 1（自家 live 候选）| 本插件对该 modelId 有候选 | **硬编码** `[名字, chip]` ⇒ 右 |
+ * | 腿 2（宿主 badge）| 本插件没候选 | 按 placement ⇒ trigger 时 **左** |
+ *
+ * ⇒ 同一个 CodeBuddy 列表里：`hy4flash-free`（live 有活动）徽标在**右**、
+ *   `deepseek-v4.1-flash`（活动来自官方补充表 ⇒ 进宿主 badge）徽标在**左**。
+ *   同一行类型、同一 provider，位置却不同 —— 用户一眼就看出不对。
+ *
+ * ## 现在的规则
+ *
+ * **无论 placement，一律 `[名字, 徽标]`**。两条腿同源，位置稳定。
+ *
+ * ⚠️ 已知代价：输入框上方那行（trigger）与宿主**原生外部渠道**的排法不同
+ *   （宿主原生是徽标在前）。这是用户明确要求的取舍 —— 一致性优先于「跟宿主」。
+ * ⚠️ `placement` 参数**保留**（调用方仍在传），但不再影响顺序：将来若要恢复
+ *   「跟随宿主」，改这一处即可，不必再翻两条腿。
  *
  * @returns 顺序排好的 children 数组。
  */
 export function orderBadgeParts(placement, nameNode, chipNode) {
-  return placement === 'trigger' ? [chipNode, nameNode] : [nameNode, chipNode];
+  void placement;
+  return [nameNode, chipNode];
 }
 
 /**
