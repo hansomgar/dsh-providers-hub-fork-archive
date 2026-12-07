@@ -1608,6 +1608,28 @@ const STYLES = `
   content: "↳"; flex: none; font-size: 10.5px; line-height: 15px;
   color: var(--dsw-alias-label-tertiary, #8f959e); opacity: .7;
 }
+/* ── 供应商行：账号数小胶囊（2026-12-07 用户选定方案 A）──
+   口径 = 本统计周期内有用量记录的账号数（= 该行下方展开的账号行数）。
+   ⚠️ 中性灰底、不用蓝色：蓝色是账号层左边那条竖线的语义，用在标题行会抢层级。
+   ⚠️ align-self: center 必留：父容器是 align-items: baseline，
+      16px 高的胶囊按基线对齐会往下沉半行。 */
+.dim-jh-ledgerProviderCount {
+  flex: none; align-self: center;
+  display: inline-flex; align-items: center;
+  padding: 0 6px; height: 16px; border-radius: 8px;
+  font-size: 10px; line-height: 16px; font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-secondary, #5f6672);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary, #1f2329) 9%, transparent);
+  white-space: nowrap;
+}
+/* 供应商行的「总请求次数」：与模型行的次数同一套视觉（等宽数字、tertiary）。 */
+.dim-jh-ledgerProviderReq {
+  flex: none; font-size: 11px; line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-tertiary, #8f959e);
+  white-space: nowrap;
+}
 .dim-jh-ledgerModelName { flex: 1 1 auto; min-width: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-tertiary, #8f959e); overflow-wrap: anywhere; }
 .dim-jh-ledgerModelReq { flex: none; font-size: 11px; line-height: 16px; font-variant-numeric: tabular-nums; color: var(--dsw-alias-label-tertiary, #8f959e); white-space: nowrap; }
 .dim-jh-ledgerModelTokens { flex: none; font-size: 11.5px; line-height: 17px; font-variant-numeric: tabular-nums; color: var(--dsw-alias-label-primary, #1f2329); white-space: nowrap; }

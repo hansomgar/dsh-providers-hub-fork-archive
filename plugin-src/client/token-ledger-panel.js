@@ -297,6 +297,37 @@ export function rangeDaysOf(key) {
   return hit === undefined ? 0 : hit.days;
 }
 
+/**
+ * ★★★ **供应商行的账号数文案**（2026-12-07 用户要求，方案 A）。
+ *
+ * 口径（用户确认）＝**当前统计周期内有用量记录的账号数**
+ *（= `providerRow.accounts.length`，也正是该行下方展开的账号行数）。
+ *
+ * ⚠️ 不用「账号池启用总数」：这一行是**用量汇总**，
+ *    显示「有几个账号贡献了这些用量」比「池里共有几个号」更贴合语义，
+ *    且与下方真正列出的账号行数一致（否则用户会数不对）。
+ * ⚠️ 0 个账号不产文案（该 provider 行本身只在有用量时渲染）。
+ */
+export function providerAccountCountText(row) {
+  const accounts = Array.isArray(row?.accounts) ? row.accounts : [];
+  const n = accounts.length;
+  return n > 0 ? n + ' 个账号' : '';
+}
+
+/**
+ * ★★★ **供应商行的总请求次数文案**（2026-12-07 用户要求）。
+ *
+ * ⚠️ 字段是 `row.totals.requests`（服务端聚合，含失败请求）；
+ *    与模型行的 `row.requests` **不是同一层**：模型行是单模型计数，
+ *    这里是该 provider 下全部账号/模型的合计。
+ * ⚠️ 非法值一律归 0（`Number.isFinite` 守卫），不显示 `NaN 次`。
+ */
+export function providerRequestCountText(row) {
+  const raw = Number(row?.totals?.requests);
+  const n = Number.isFinite(raw) && raw > 0 ? Math.trunc(raw) : 0;
+  return n + ' 次';
+}
+
 /** 今日的 UTC+8 日键（与服务端 utc8DayKey 同算法；用于高亮热力图当前日）。 */
 export function todayDayKey() {
   const shifted = new Date(Date.now() + 8 * 60 * 60 * 1000);

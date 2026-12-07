@@ -207,6 +207,13 @@ import {
   HISTORY_RANGES,
   ledgerSubtitle,
   ledgerEntryModelText,
+  /**
+   * ★ 供应商行的「账号数」与「总请求次数」文案（2026-12-07 用户要求）。
+   * ⚠️ 必须是**纯函数**（在 token-ledger-panel.js 里导出、可被 vitest 直测）：
+   *    直接写在 JSX 里就只能做源码文本断言（本仓吃过那个亏）。
+   */
+  providerAccountCountText,
+  providerRequestCountText,
   rangeDaysOf,
   tokenSummaryText,
   tokenSummaryTooltip,
@@ -5086,6 +5093,24 @@ function TokenLedgerPanel({ rpcCall, onClose, chrome = 'modal' }) {
         },
           React.createElement('div', { className: 'dim-jh-ledgerProviderHead' },
             React.createElement('span', { className: 'dim-jh-ledgerProviderName' }, providerRow.provider),
+            /**
+             * ★★★ **账号数小胶囊**（2026-12-07 用户选定方案 A）。
+             * 口径 = 本期有用量记录的账号数（= 下方展开的账号行数）。
+             */
+            providerAccountCountText(providerRow) === ''
+              ? null
+              : React.createElement('span', {
+                className: 'dim-jh-ledgerProviderCount',
+                title: '本统计周期内有用量记录的账号数',
+              }, providerAccountCountText(providerRow)),
+            /**
+             * ★ **总请求次数**（2026-12-07 用户要求）：
+             * 加在同一行右侧统计里，位置与模型行一致（次数 → 首字/速率 → 总处理）。
+             */
+            React.createElement('span', {
+              className: 'dim-jh-ledgerProviderReq',
+              title: '请求数（含失败）',
+            }, providerRequestCountText(providerRow)),
             perfCell(providerRow.totals),
             React.createElement('span', { className: 'dim-jh-ledgerProviderSum', title: tokenSummaryTooltip(providerRow.totals) },
               tokenSummaryText(providerRow.totals))),
@@ -5456,6 +5481,17 @@ function TokenLedgerPanel({ rpcCall, onClose, chrome = 'modal' }) {
       },
         React.createElement('div', { className: 'dim-jh-ledgerProviderHead' },
           React.createElement('span', { className: 'dim-jh-ledgerProviderName' }, providerRow.provider),
+          /** ★ 账号数小胶囊 + 总请求次数（2026-12-07）：与实时汇总卡同源文案。 */
+          providerAccountCountText(providerRow) === ''
+            ? null
+            : React.createElement('span', {
+              className: 'dim-jh-ledgerProviderCount',
+              title: '本统计周期内有用量记录的账号数',
+            }, providerAccountCountText(providerRow)),
+          React.createElement('span', {
+            className: 'dim-jh-ledgerProviderReq',
+            title: '请求数（含失败）',
+          }, providerRequestCountText(providerRow)),
           perfCell(providerRow.totals),
           React.createElement('span', { className: 'dim-jh-ledgerProviderSum', title: tokenSummaryTooltip(providerRow.totals) },
             tokenSummaryText(providerRow.totals))),
