@@ -67,6 +67,14 @@ import {
    * （`model-promotions.ts` 的 `TONE_BY_LABEL`）。
    */
   promotionTone,
+  /**
+   * ★★★ **五档视觉色阶**（2026-12-08）：新增橙色「上新类」。
+   * ⚠️ 与 `promotionTone` **同源**（同一张 `ACCENT_BY_LABEL` 表），
+   *    tone 只是 accent 的投影 —— 别在这里自拼第二套判据。
+   */
+  promotionAccent,
+  /** 腿 2 只有文案、没有候选对象 ⇒ 用文案入口（同一张表）。 */
+  accentByLabelText,
 } from '../../src/promotion-tooltip.js';
 
 /**
@@ -288,11 +296,24 @@ export function ModelLabel(props) {
      * 两条腿各有一套顺序规则 ⇒ 同一个列表里徽标时左时右（用户报障）。
      * ⇒ 现在两条腿**同源**调用同一个排序函数，将来改顺序只需改那一处。
      */
+    /**
+     * ★★★ **`data-accent`：五档视觉色阶**（2026-12-08 用户定案）。
+     *
+     * ⚠️ 宿主的 `tone` 只有四值，而我们要画**五种**颜色（多一个橙色「上新」）。
+     * ⇒ `data-tone` 继续给宿主那四档（兼容外来渠道 / 兜底），
+     *   `data-accent` 才是我们自己的上色依据。两个属性**同源**：
+     *   都来自 `promotionAccent` 那一张表（tone 是它的投影）。
+     *
+     * ⚠️ accent 为 `undefined`（文案认不出）时**不写该属性** ——
+     *    让 CSS 回落到 `data-tone` 那组（灰），不给一个假的分类。
+     */
+    const accent = promotionAccent(selected);
     return React.createElement('span', { className: 'dim-jh-modelLabel' }, ...orderBadgeParts(props.placement,
       React.createElement('span', { className: 'dim-jh-modelLabelName' }, String(model.name ?? '')),
       React.createElement('span', {
         className: 'dim-jh-modelPromoChip',
         'data-tone': hostBadgeToneOf(promotionTone(selected)),
+        ...(accent === undefined ? {} : { 'data-accent': accent }),
         ...(tooltip.length > 0 ? { title: tooltip } : {}),
       }, label)));
   }
@@ -304,9 +325,22 @@ export function ModelLabel(props) {
     ? undefined
     : resolveHostBadgeText(badge.text);
   if (hostText === undefined) return React.createElement('span', null, String(model.name ?? ''));
+  /**
+   * ★ **腿 2 也要 accent**（2026-12-08）：这里只有宿主给的 `badge.text`，
+   * 没有候选对象 ⇒ 用**文案**入口（`accentByLabelText`），与腿 1 共用同一张表。
+   *
+   * ⚠️ 不写这个属性的话，同一枚「首发上线」在腿 1 是橙色、在腿 2 是灰色 ——
+   *    正是「两处颜色不一致」那个老缺陷的形态。
+   */
+  const hostAccent = accentByLabelText(hostText);
   return React.createElement('span', { className: 'dim-jh-modelLabel' }, ...orderBadgeParts(props.placement,
     React.createElement('span', { className: 'dim-jh-modelLabelName' }, String(model.name ?? '')),
-    React.createElement('span', { className: 'dim-jh-modelPromoChip', 'data-tone': hostBadgeToneOf(badge.tone), title: hostText }, hostText)));
+    React.createElement('span', {
+      className: 'dim-jh-modelPromoChip',
+      'data-tone': hostBadgeToneOf(badge.tone),
+      ...(hostAccent === undefined ? {} : { 'data-accent': hostAccent }),
+      title: hostText,
+    }, hostText)));
 }
 
 /**

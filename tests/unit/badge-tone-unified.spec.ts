@@ -72,8 +72,14 @@ describe('★★★ 三类文案 → 三色（免费账号视角）', () => {
   })
 
   it('★★★ 认不出的文案 + 无 color ⇒ 灰（不替上游发明）', () => {
-    expect(promotionTone(promo('全新上线'))).toBe('neutral')
-    expect(toneByLabel(promo('全新上线'))).toBeUndefined()
+    /**
+     * ⚠️ **2026-12-08 改样本**：原来这里用「全新上线」当「认不出」的样本，
+     *    但用户同日新增了**「上新类」**（`accent: 'fresh'` → 橙色）⇒
+     *    「全新上线」现在**认得出**（归上新类），不能再当反例。
+     *    ⇒ 换成真正无分类痕迹的文案。
+     */
+    expect(promotionTone(promo('系统维护'))).toBe('neutral')
+    expect(toneByLabel(promo('系统维护'))).toBeUndefined()
   })
 
   it('★★★ 语义优先于上游 hex（同一文案不受 hex 漂移影响）', () => {

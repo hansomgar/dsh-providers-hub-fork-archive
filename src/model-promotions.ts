@@ -67,6 +67,29 @@
 /** 宿主徽标的语义档（DSH 0.2.2 起 LlmModelBadgeTone 的四个取值）。 */
 export type ModelPromotionTone = 'neutral' | 'info' | 'success' | 'warning'
 
+/**
+ * ★★★ **徽标的视觉色阶（5 档，我们自己的真相）** —— 2026-12-08 用户定案。
+ *
+ * ## 为什么要与 {@link ModelPromotionTone} 分开
+ *
+ * 宿主的 `LlmModelBadgeTone` 是**闭合四值**，但我们实际需要**五种**视觉分类
+ * （用户 2026-12-08 新增「上新类 = 橙色」）。两者不是一一对应关系：
+ *
+ * | accent | 语义 | 视觉 | 投影成 tone |
+ * |---|---|---|---|
+ * | `gate` | 等级门槛（我用不了）| 🔴 红 | `warning` |
+ * | `free` | 免费（快用）| 🟢 绿 | `success` |
+ * | `discount` | 折扣（值得留意）| 🔵 蓝 | `info` |
+ * | **`fresh`** | **上新（新品上架）** | 🟠 **橙** | `neutral` |
+ * | （认不出）| 无法分类 | ⚪ 灰 | `neutral` |
+ *
+ * ⇒ **accent 是唯一真相，tone 只是给它看的投影**（见 `toneForAccent`）。
+ *   这样既拿到第 5 种颜色，又**不篡改宿主的类型契约**（零 `as` 硬转）。
+ *
+ * ⚠️ 不要再新增「第四个独立通道」：判定表只有 `ACCENT_BY_LABEL` 一张。
+ */
+export type ModelPromotionAccent = 'gate' | 'free' | 'discount' | 'fresh'
+
 /** 上游自己声明的徽标外观与文案。 */
 export interface ModelPromotionBadge {
   /**
@@ -760,32 +783,113 @@ export function promotionBadgeColor(promotion: ModelPromotion): string | undefin
  * ⚠️ **等级在最后之前**：避免「会员限时折扣」被判成折扣——那种文案同时含
  *    「会员」与「折扣」，按「能不能用」应优先报等级门槛（红）。
  */
-const TONE_BY_LABEL: readonly { pattern: RegExp; tone: ModelPromotionTone }[] = [
+const ACCENT_BY_LABEL: readonly { pattern: RegExp; accent: ModelPromotionAccent }[] = [
   /**
    * 🔴 **等级门槛 → 红**：免费账号用不了，必须最刺眼。
    * ⚠️ 放在**最前**：「会员限时折扣」这类混合文案应按「我用不了」优先报红。
    */
-  { pattern: /订阅优先|会员专属|Pro\s*Only|会员|专属|仅限订阅/i, tone: 'warning' },
+  { pattern: /订阅优先|会员专属|Pro\s*Only|会员|专属|仅限订阅/i, accent: 'gate' },
   /** 🟢 **免费 → 绿**：最该冲的。 */
-  { pattern: /限时免费|免费|免限|限免|Free\s*now|^free$|\bfree\b/i, tone: 'success' },
+  { pattern: /限时免费|免费|免限|限免|Free\s*now|^free$|\bfree\b/i, accent: 'free' },
   /** 🔵 **折扣 → 蓝**：打折值得留意，但不是「现在免费用」。 */
-  { pattern: /夜间折扣|闲时折扣|限时折扣|折扣|错峰|off-?peak|discount/i, tone: 'info' },
+  { pattern: /夜间折扣|闲时折扣|限时折扣|折扣|错峰|off-?peak|discount/i, accent: 'discount' },
+  /**
+   * 🟠 **上新 → 橙**（2026-12-08 用户新增的第 5 类）。
+   *
+   * 代表的含义是「**这个模型刚上架、是新的**」—— 纯信息，既不是「免费用」
+   * 也不是「打折」，更不是「你用不了」，所以前四类都不该收它。
+   *
+   * ## ⚠️ 为什么放在**最后**
+   *
+   * 前三类都是**可操作**的（快用 / 打折 / 用不了），上新只是**告知**。
+   * 混合文案（如「首发限时折扣」）应当优先报可操作的那一类。
+   * ⇒ 上新作为**兜底语义**，只收前三类都不认的「新」类文案。
+   *
+   * ## 覆盖的文案（中英）
+   *
+   * | 文案 | 出处 |
+   * |---|---|
+   * | 首发上线 / Now Live | qwenworkintl 的 `kind: 'promotion'`（实测真实下发）|
+   * | 上新 / 新品 / 全新 / 新上线 | 通用形态（为将来其它上游留口）|
+   * | Just launched / New | 国际站 |
+   *
+   * ⚠️ **不收裸「上线」二字**：本仓单测里「全新上线」被刻意留作「无法分类」
+   *    的样本（见 badge-tone-unified.spec.ts），收进来会让那条用例失去意义；
+   *    而真实上游文案都带「首发 / 上新 / 新品」等前缀，够用。
+   */
+  { pattern: /上新|首发|新品|全新|新上线|now\s*live|\bnew\b|just\s*launched/i, accent: 'fresh' },
 ]
+
+/**
+ * 从文案里认出 **accent**（唯一真实的判定，5 档）。
+ *
+ * @returns `undefined` ⇒ 认不出，调用方交回上游 hex 或落 neutral。
+ */
+export function accentByLabelText(haystack: string): ModelPromotionAccent | undefined {
+  for (const entry of ACCENT_BY_LABEL) {
+    if (entry.pattern.test(haystack)) return entry.accent
+  }
+  return undefined
+}
+
+/** 把一条候选的中英文案拼成可匹配的串（中英都要认）。 */
+function labelHaystack(promotion: ModelPromotion): string {
+  const label = promotion.badge.label ?? ''
+  const labelEn = promotion.badge.labelEn ?? ''
+  return labelEn === '' ? label : label + ' ' + labelEn
+}
+
+/**
+ * 按文案语义认 accent（**全 provider 共用**）。
+ *
+ * 返回 `undefined` ⇒ 文案认不出来，调用方交回上游 hex 或落 neutral。
+ */
+export function promotionAccent(promotion: ModelPromotion): ModelPromotionAccent | undefined {
+  return accentByLabelText(labelHaystack(promotion))
+}
+
+/**
+ * accent → 宿主四档 tone（**投影**，2026-12-08）。
+ *
+ * ## ⚠️⚠️ 为什么要有这一层
+ *
+ * 宿主的 `LlmModelBadgeTone` 是**闭合四值联合**，而我们的视觉色有**五档**
+ * （多一个橙色「上新」）。两者不能一一对应，也不该为了一个颜色去篡改
+ * 宿主的类型契约（那需要 `as` 硬转，且宿主一旦加校验就静默降级）。
+ *
+ * ⇒ **accent 是唯一真相，tone 是给它看的投影**：
+ *
+ * | accent | tone（宿主）| 我们画成 |
+ * |---|---|---|
+ * | gate | `warning` | 🔴 红 |
+ * | free | `success` | 🟢 绿 |
+ * | discount | `info` | 🔵 蓝 |
+ * | **fresh** | **`neutral`** | 🟠 **橙** |
+ * | （认不出）| `neutral` | ⚪ 灰 |
+ *
+ * ⚠️ `fresh` 投影成 `neutral` 而不是 `warning`：若宿主拿这枚 badge 自己
+ *    渲染（它目前不消费 tone，但将来可能），橙色语义不该被读成「警告」。
+ *    我们自己的 CSS 用 `data-accent` 画橙色，与 tone 无关。
+ */
+export function toneForAccent(accent: ModelPromotionAccent | undefined): ModelPromotionTone {
+  switch (accent) {
+    case 'gate': return 'warning'
+    case 'free': return 'success'
+    case 'discount': return 'info'
+    case 'fresh': return 'neutral'
+    default: return 'neutral'
+  }
+}
 
 /**
  * 按文案语义定档（**全 provider 共用**）。
  *
- * 返回 `undefined` ⇒ 文案认不出来，调用方交回上游 hex 或落 neutral。
+ * ⚠️ 2026-12-08 起它只是 {@link promotionAccent} + {@link toneForAccent}
+ *    的组合（**不再自带判据**）—— 保证「判定只有一张表」。
  */
 export function toneByLabel(promotion: ModelPromotion): ModelPromotionTone | undefined {
-  const label = promotion.badge.label ?? ''
-  const labelEn = promotion.badge.labelEn ?? ''
-  /** 中文与英文文案都要认（国际站下发 `Free now` / `Pro Only`）。 */
-  const haystack = labelEn === '' ? label : label + ' ' + labelEn
-  for (const entry of TONE_BY_LABEL) {
-    if (entry.pattern.test(haystack)) return entry.tone
-  }
-  return undefined
+  const accent = promotionAccent(promotion)
+  return accent === undefined ? undefined : toneForAccent(accent)
 }
 
 /**

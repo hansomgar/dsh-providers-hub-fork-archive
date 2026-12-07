@@ -213,6 +213,24 @@ export function promotionChipColor(promotion: ModelPromotion): string | undefine
  *
  * ⚠️ **必须**从这里取，不要各自调用 `promotionChipColor` / 自拼映射 ——
  * 两处颜色不一致就是这么来的（用户报障）。
- * ⚠️ 具体规则只有一份：`model-promotions.ts` 的 `TONE_BY_LABEL`。
+ * ⚠️ 具体规则只有一份：`model-promotions.ts` 的 `ACCENT_BY_LABEL`。
  */
 export { promotionTone } from './model-promotions.js'
+
+/**
+ * ★★★ **徽标视觉色阶 accent**（2026-12-08 用户定案：新增「上新类 = 橙色」）。
+ *
+ * ## 为什么客户端需要它（而不是只用 tone）
+ *
+ * 宿主 tone 只有四值（闭合联合），而我们要画**五种**颜色（多一个橙色）。
+ * `accent` 才是真相：CSS 用它上色（`data-accent`），tone 只是**投影**给宿主。
+ *
+ * ## 两个入口对应两种数据来源（共用同一张表，不会分叉）
+ *
+ * | 入口 | 用在 | 输入 |
+ * |---|---|---|
+ * | `promotionAccent` | 对话框选择器（有完整 `ModelPromotion`）| 候选对象 |
+ * | `accentByLabelText` | 模型弹窗（只有宿主给的 `badge.text`）| 文案字符串 |
+ */
+export { accentByLabelText, promotionAccent } from './model-promotions.js'
+export type { ModelPromotionAccent } from './model-promotions.js'

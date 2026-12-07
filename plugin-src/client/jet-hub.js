@@ -246,6 +246,14 @@ import { trimBackupPayload, describeBackupAccounts } from './backup-payload.js';
 import { convertForeignAccounts, looksLikeForeignAccountList } from './backup-convert.js';
 import { PROVIDER_ICONS } from './provider-icons.js';
 import { PROVIDER_REGISTRY } from '../../src/provider-registry.js';
+/**
+ * ★★★ **五档视觉色阶 accent**（2026-12-08 用户定案：新增「上新类 = 橙色」）。
+ *
+ * ⚠️ 模型弹窗这里只有宿主给的 badge.text（没有候选对象）⇒ 用**文案**入口。
+ *    与对话框选择器共用同一张 ACCENT_BY_LABEL 表，不会分叉。
+ * ⚠️ 宿主 tone 只有四值，橙色只能走 data-accent（accent 是真相，tone 是投影）。
+ */
+import { accentByLabelText } from '../../src/promotion-tooltip.js';
 import {
   scanCompensation,
   toCompensationState,
@@ -3303,11 +3311,26 @@ function ModelToggle({ provider, model, busy, onToggle, onRestore }) {
         if (trimmed.length === 0) return [];
         const tone = typeof badge.tone === 'string' ? badge.tone : 'neutral';
         const color = typeof badge.color === 'string' ? badge.color : undefined;
+        /**
+         * ★★★ **`data-accent`：五档视觉色阶**（2026-12-08 用户定案）。
+         *
+         * ⚠️ 宿主 `tone` 只有四值，而我们要画**五种**颜色（多一个橙色「上新」）。
+         * ⇒ 这里用**文案**入口认 accent（本处只有 `badge.text`，没有候选对象），
+         *   与对话框选择器共用同一张 `ACCENT_BY_LABEL` 表。
+         * ⚠️ 不写这个属性 ⇒ 同一枚「首发上线」在弹窗是灰、在选择器是橙。
+         */
+        const accent = accentByLabelText(trimmed);
         return [React.createElement('span', {
           key: 'promoBadge',
           className: 'dim-jh-modelPromoBadge',
           'data-tone': tone,
-          /** 上游给了颜色就照用（与宿主 `LlmModelBadge.color` 同语义）。 */
+          ...(accent === undefined ? {} : { 'data-accent': accent }),
+          /**
+           * ⚠️ 上游给了颜色就照用（与宿主 LlmModelBadge.color 同语义）。
+           *    ⚠️ **已知死路**：宿主 `dsh-llm` 重建 badge 时只保留 `text` + `tone`，
+           *    会把 `color` 丢掉（2026-12-08 取证）⇒ 这条分支实际拿不到值。
+           *    保留它是为了「若宿主将来透传 color」时自动生效。**不要**指望它上色。
+           */
           ...(color === undefined ? {} : { style: { color } }),
           title: trimmed,
         }, trimmed)];

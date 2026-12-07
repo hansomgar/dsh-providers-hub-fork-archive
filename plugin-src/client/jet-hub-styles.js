@@ -4240,6 +4240,37 @@ col.dim-jh-ledgerColAccount { width: 12.68%; }
 .dim-jh-resumeRow { display: flex; align-items: center; gap: 8px; font-size: 12px; line-height: 18px;
   color: var(--dsw-alias-label-secondary, #4e5969); }
 .dim-jh-resumeRowText { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* ══════════════════════════════════════════════════════════════════════════
+   🟠 **data-accent：五档视觉色阶**（2026-12-08 用户定案，新增「上新类」）
+
+   ## 为什么需要它（tone 不够用）
+
+   宿主 LlmModelBadgeTone 是**闭合四值**（neutral / info / success / warning），
+   而用户要五种颜色：多了橙色「上新类」（如「首发上线 / Now Live」）。
+
+   ⇒ **accent 是唯一真相，tone 只是投影**（见 src/model-promotions.ts）：
+     gate=红 gate 用 warning、free=绿用 success、discount=蓝用 info、
+     fresh=橙投影成 neutral、（认不出）=灰。
+
+   ⚠️ 所以**不能**把 warning 直接改成橙色 —— 那是「等级门槛」的红，
+      改了就回到「会员专属变橙色」那个报障（2026-12-07 已修）。
+   ⚠️ 这两条规则**优先级高于 data-tone**（同选择器末位 + 属性更具体），
+      但只对带 data-accent 的元素生效，外来渠道不受影响。
+
+   ## 橙色取值
+
+   #f59e0b = 宿主 static-amber-500（与 --dsw-alias-state-warn-primary 同值），
+   与宿主调色板一脉相承，暗色/浅色主题下都成立。
+
+   ⚠️ 本文件是 JS 模板字符串：注释里**不能出现反引号**（已踩 5 次）。
+   ══════════════════════════════════════════════════════════════════════════ */
+/* 🟠 上新类（弹窗徽标）：半透明底 + 同色文字。 */
+.dim-jh-modelPromoBadge[data-accent="fresh"] {
+  color: #f59e0b;
+  background: color-mix(in srgb, #f59e0b 14%, transparent);
+}
+/* 🟠 上新类（对话框选择器 chip）：描边 + 半透明底。 */
+.dim-jh-modelPromoChip[data-accent='fresh'] { color: #f59e0b; background: color-mix(in srgb, #f59e0b 12%, transparent); border-color: color-mix(in srgb, #f59e0b 34%, transparent); }
 `
 
 
