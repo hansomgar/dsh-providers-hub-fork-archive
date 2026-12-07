@@ -4117,51 +4117,43 @@ col.dim-jh-ledgerColAccount { width: 12.68%; }
 .dim-jh-modelLabelName { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dim-jh-modelPromoChip { flex: none; display: inline-flex; align-items: center; padding: 0 6px; border: 1px solid transparent; border-radius: 999px; font-size: 11px; line-height: 16px; white-space: nowrap; }
 /* ══════════════════════════════════════════════════════════════════════════
-   对话框模型选择器的四档语义色（2026-12-07 修复）
+   对话框模型选择器的四档语义色 —— **与供应商模型弹窗逐字同色**
+   （2026-12-07 用户定案：「把之前显示颜色的抄过来，不要自己乱写」）
 
-   ## ⚠️⚠️ 改前四档全都没有颜色（用户报障「列表根本没有颜色」）
+   ## ⚠️⚠️ 色值来源：抄 .dim-jh-modelPromoBadge 的硬编码 hex
 
-   根因：这里写的是 --dsw-alias-status-info / -success / -warning，
-   而宿主根本没有这三个变量（在 app.asar 里实测出现 0 次）：
+   | 档 | 色值 | 语义 |
+   |---|---|---|
+   | success | #009273 | 🟢 免费类（限时免费 / 免费 / Free now）|
+   | warning | #d93026 | 🔴 等级门槛（订阅优先 / 会员专属 / Pro Only）|
+   | info    | #2f7cf6 | 🔵 折扣类（夜间/闲时/限时折扣、错峰）|
+   | neutral | label-tertiary | ⚪ 无法分类 |
 
-   | 变量                                | 宿主出现次数 |
-   |---|---|
-   | --dsw-alias-status-success          | 0 ❌ 写错了 |
-   | --dsw-alias-state-success-primary   | 101 ✅ 真的 |
+   ## ⚠️ 两次踩过的坑（都不要再犯）
 
-   ⇒ var() 解析不到 ⇒ 该属性整条失效 ⇒ 颜色回落成继承值。
-   表现正是「有边框占位但没颜色」。
+   ① 曾用 var(--dsw-alias-status-success) —— 宿主**没有**这三个变量（asar 实测 0 次）
+      ⇒ 属性整条失效 ⇒ 四档全无颜色（用户报障「列表根本没有颜色」）。
+   ② 改用 host token 后又选了 var(--dsw-alias-state-warn-primary)
+      ⇒ 它指向 static-amber-500 **#f59e0b 琥珀橙** ⇒ 会员专属变橙色，
+        且与弹窗的 #d93026 不同色（用户报障「怎么有橙色了，颜色也不对」）。
 
-   ⚠️ 为什么 neutral 那档一直正常：它用的是 --dsw-alias-label-secondary，
-      这个变量宿主确实有。这也是「只坏三档」的原因。
+   ## ⇒ 正确做法：**直接抄弹窗的 hex，不碰宿主 token**
 
-   ## 现在的颜色来源（与供应商弹窗同一组色值）
-
-   - success → #009273（绿）、warning → #d93026（红）、info → #2f7cf6（蓝）
-     —— 与 .dim-jh-modelPromoBadge 完全一致，保证「两处颜色相同」（用户要求）。
-   - 仍写 var(..., #hex)：宿主将来补上 state-* token 时自动跟随主题，
-     没有时用同一个 hex 兜底。
-   - ⚠️ 绝不能再用 --dsw-alias-status-*（那三个变量不存在）。
+   弹窗那套从上线起就一直是对的（纯硬编码，与主题无关）。chip 与它共用同一组
+   色值，两处天然一致，也不受宿主 token 改名/换值影响。
+   ⚠️ 这偏离了本仓「语义色走主题变量」的一般纪律，但**用户明确要求与弹窗一致**，
+      且弹窗本身就没走变量 —— 两处必须同源，否则必然分叉（已分叉过两次）。
    ══════════════════════════════════════════════════════════════════════════ */
-.dim-jh-modelPromoChip[data-tone='neutral'] { color: var(--dsw-alias-label-secondary, #b4b4b8); background: color-mix(in srgb, var(--dsw-alias-label-secondary, #b4b4b8) 12%, transparent); border-color: color-mix(in srgb, var(--dsw-alias-label-secondary, #b4b4b8) 24%, transparent); }
-/* 🟢 success：免费类（限时免费 / 免费 / Free now）—— 与弹窗同色 #009273。
-   ⚠️ token 用 state-success-primary（= static-green-500 #22c55e）。 */
-.dim-jh-modelPromoChip[data-tone='success'] { color: var(--dsw-alias-state-success-primary, #009273); background: color-mix(in srgb, var(--dsw-alias-state-success-primary, #009273) 14%, transparent); border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary, #009273) 34%, transparent); }
-/* 🔴 warning：等级门槛（订阅优先 / 会员专属 / Pro Only）—— 真正的红。
-   ⚠️⚠️ 必须用 state-error-primary（= static-red-600 #ec1313）。
-       **不能用 state-warn-primary** —— 那个 token 指向 static-amber-500 #f59e0b，
-       是**琥珀橙色**（用户 2026-12-07 报障「怎么有橙色了，不是红色」）。
-   ⚠️ 兜底 hex 用 #d93026（与弹窗 modelPromoBadge 的 warning 同色）。 */
-.dim-jh-modelPromoChip[data-tone='warning'] { color: var(--dsw-alias-state-error-primary, #d93026); background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #d93026) 14%, transparent); border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary, #d93026) 34%, transparent); }
-/* 🔵 info：折扣类（夜间折扣 / 闲时折扣 / 限时折扣 / 错峰）—— 真正的蓝。
-   ⚠️ 必须用 state-business-primary（= static-deepseek-500 #4176e6；偏品牌蓝）。
-       **不能用 state-warn-***：那是琥珀。也不用 label-tertiary：那是灰。
-   ⚠️ 兜底 hex 用 #2f7cf6（与弹窗 modelPromoBadge 的 info 同色）。 */
-.dim-jh-modelPromoChip[data-tone='info'] { color: var(--dsw-alias-state-business-primary, #2f7cf6); background: color-mix(in srgb, var(--dsw-alias-state-business-primary, #2f7cf6) 14%, transparent); border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary, #2f7cf6) 34%, transparent); }
-/* 旧入口 data-tone=upstream：保留兼容，与 success 同色。
+.dim-jh-modelPromoChip[data-tone='neutral'] { color: var(--dsw-alias-label-tertiary, #8f959e); background: color-mix(in srgb, var(--dsw-alias-label-tertiary, #8f959e) 12%, transparent); border-color: color-mix(in srgb, var(--dsw-alias-label-tertiary, #8f959e) 24%, transparent); }
+/* 🟢 success：免费类 —— 抄自弹窗 #009273。 */
+.dim-jh-modelPromoChip[data-tone='success'] { color: #009273; background: color-mix(in srgb, #009273 12%, transparent); border-color: color-mix(in srgb, #009273 34%, transparent); }
+/* 🔴 warning：等级门槛 —— 抄自弹窗 #d93026。 */
+.dim-jh-modelPromoChip[data-tone='warning'] { color: #d93026; background: color-mix(in srgb, #d93026 12%, transparent); border-color: color-mix(in srgb, #d93026 34%, transparent); }
+/* 🔵 info：折扣类 —— 抄自弹窗 #2f7cf6。 */
+.dim-jh-modelPromoChip[data-tone='info'] { color: #2f7cf6; background: color-mix(in srgb, #2f7cf6 12%, transparent); border-color: color-mix(in srgb, #2f7cf6 34%, transparent); }
+/* 旧入口 data-tone='upstream'：保留兼容，与 success 同色（#009273）。
    ⚠️ 2026-12-07 起选择器已改用 promotionTone 四档，本档只为外部嵌入方保留。 */
-.dim-jh-modelPromoChip[data-tone='upstream'] { color: var(--dsw-alias-state-success-primary, #009273); background: color-mix(in srgb, var(--dsw-alias-state-success-primary, #009273) 14%, transparent); border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary, #009273) 34%, transparent); }
-
+.dim-jh-modelPromoChip[data-tone='upstream'] { color: #009273; background: color-mix(in srgb, #009273 12%, transparent); border-color: color-mix(in srgb, #009273 34%, transparent); }
 /* ── 限流中断后「解禁再继续」 ─────────────────────────────────────────────
    ① 报错行行尾的切换按钮（原生 DOM 增强，见 rate-limit-resume.js）；
    ② Jet Hub 设置页那一段的待续跑列表。

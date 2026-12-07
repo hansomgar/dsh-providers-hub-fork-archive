@@ -74,27 +74,16 @@ describe('★ Jet Hub 语义色走主题变量', () => {
   // 必须先在 baseline 上确认那个字面量确实是原值，再登记到这里 —— 不许顺手加。
   const FALLBACK_SNAPSHOT = new Set<string>([
     /**
-     * ★ 2026-12-07：对话框模型选择器 chip 四档的兜底值。
+     * ⚠️ **2026-12-07 最终定案：chip 已改为纯 hex，不再产生 var() 组合。**
      *
-     * ⚠️ 这四个 token 在宿主里**确实存在**（`state-success-primary` 101 次、
-     *    `state-warn-primary`、`state-business-primary`、`label-secondary`），
-     *    兜底值只为「token 缺失时仍可见」而设 —— 这正是「列表没颜色」那个
-     *    缺陷的修法：改前写的是宿主**不存在**的 `--dsw-alias-status-*`（0 次）。
-     * ⚠️ 色值与 `.dim-jh-modelPromoBadge`（供应商弹窗，硬编码 hex）**逐字相同**，
-     *    保证两处颜色一致（用户 2026-12-07 要求）。
-     */
-    '--dsw-alias-label-secondary|#b4b4b8',
-    /**
-     * ★ 2026-12-07 二次修正：`warning` 档必须用 **state-error-primary**。
+     * 演进史（三代都失败过，别再走第四代）：
+     * 1. `var(--dsw-alias-status-*)` ⇒ 宿主**没有**这些变量（asar 0 次）⇒ 四档全无颜色
+     * 2. `var(--dsw-alias-state-*)` ⇒ `state-warn-primary` 是**琥珀 #f59e0b**
+     *    ⇒ 会员专属变橙、且与弹窗不同色
+     * 3. **纯 hex，直接抄弹窗的 #009273 / #d93026 / #2f7cf6** ⇒ 两处逐字同色 ✅
      *
-     * ⚠️ `state-warn-primary` 指向 `static-amber-500` = **#f59e0b 琥珀橙**，
-     *    而用户要的是**红色**（这是「怎么有橙色了」那次报障的根因）。
-     * ⚠️ 兜底 #d93026 与 `.dim-jh-modelPromoBadge` 的 warning 同色。
+     * ⇒ 因此这里**不再需要**任何 chip 相关的登记项（不留死条目误导后来人）。
      */
-    '--dsw-alias-state-error-primary|#d93026',
-    '--dsw-alias-state-success-primary|#009273',
-    '--dsw-alias-state-warn-primary|#d93026',
-    '--dsw-alias-state-business-primary|#2f7cf6',
     '--dsw-alias-bg-danger|#fdecea',
     '--dsw-alias-bg-layer-1|#fff',
     '--dsw-alias-bg-layer-2|#f4f5f7',
