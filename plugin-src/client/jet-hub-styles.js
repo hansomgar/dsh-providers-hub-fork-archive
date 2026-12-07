@@ -912,7 +912,45 @@ const STYLES = `
    min-height 取 300px 的由来：模型列表 3 项时内容高约 260px，兜到 300 后
    与「32 项撑满 640px」的位移差从约 380px 降到约 340px —— 仍有位移，但
    视觉上不再像「跳了一下」；再往上兜（如 480px）会让表单型小弹窗空出一大片。 */
-.dim-jh-modal { display: flex; flex-direction: column; width: min(560px, 100%); min-height: min(300px, calc(100vh - 48px)); max-height: min(640px, calc(100vh - 48px)); padding: 20px 22px; border-radius: 14px; background: var(--dsw-alias-bg-layer-1, #fff); box-shadow: 0 16px 48px rgba(0,0,0,0.22); }
+/**
+ * ★★★ **弹窗外壳：全仓唯一的边界声明处**（2026-12-08 用户定案，方案 A）。
+ *
+ * ## 用户报障
+ *
+ * > 「给供应商卡片中的全部弹窗（如模型弹窗）加上类似档位弹窗（已有）的窗体
+ * >  边界描边效果，让它可以跟背景有一个明显的边界」
+ *
+ * ## 改前的状态：三处声明、两套值
+ *
+ * | 类 | border | box-shadow | 覆盖弹窗 |
+ * |---|---|---|---|
+ * | .dim-jh-modal（基类）| 无 | 0 16px 48px rgba(0,0,0,0.22) | 14 |
+ * | .dim-jh-windowModal | 1px border-l2 | inset 白 8% + .38 | 1 |
+ * | .dim-jh-settingsModal | 1px border-l2 | inset 白 8% + .38 | 1 |
+ *
+ * ⇒ 只有「档位弹窗」「设置弹窗」有边界，另外 **12 个没有**（模型列表 / Token 用量 /
+ *   网关 / 分流设置 / 订阅额度 / 导入 / 各种登录 / 供应商开关 / 百智云 / 豆包）。
+ *   浏览器实测：无边界那几个的 box-shadow 只有外阴影、border 为 0，
+ *   而 --dsw-alias-bg-layer-1 与背景色差极小 ⇒ 视觉上糊成一片。
+ *
+ * ## 现在的做法：提到基类，一处判据
+ *
+ * 两道边界保险（与档位弹窗**逐字一致**，用户要求「类似档位弹窗」）：
+ *
+ * 1. **实边框** 1px border-l2 —— 暗色主题下最可靠的「窗口边界」；
+ * 2. **内描边** inset 半透明白 —— 浅色主题下 border-l2 太淡，第二道保险。
+ *
+ * 外阴影同时由 rgba(0,0,0,0.22) 加深到 0.38（与那两处原值一致）：
+ * 这是「统一」的应有之义 —— 阴影深浅也是「弹窗浮起」的信号之一。
+ *
+ * ⚠️⚠️ **不要再往单个弹窗上重复写这两条**：
+ *    改前正是「同一语义三处声明」，本仓明令这是失效形态（漏一处就是
+ *    「别人有边界、这个没有」）。将来新增弹窗**什么都不用加**，自动具备。
+ * ⚠️ 关于「不动通用 .dim-jh-modal，统一改会扩大回归面」那条旧顾虑：
+ *    用户已明确要求「**全部**弹窗」统一，故那条顾虑本次被用户裁定推翻。
+ * ⚠️ 本条注释里**不能出现反引号**：整段 CSS 是模板字符串，写一个就提前闭合。
+ */
+.dim-jh-modal { display: flex; flex-direction: column; width: min(560px, 100%); min-height: min(300px, calc(100vh - 48px)); max-height: min(640px, calc(100vh - 48px)); padding: 20px 22px; border-radius: 14px; background: var(--dsw-alias-bg-layer-1, #fff); border: 1px solid var(--dsw-alias-border-l2); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dsw-alias-label-primary, #fff) 8%, transparent), 0 16px 48px rgba(0, 0, 0, 0.38); }
 /* Token 用量弹窗：比通用弹窗宽一档（960px），高度上限 700px（2026-10-26 用户指定）。
    ⚠️ 这里同时把 min-height 压回 0：通用 .dim-jh-modal 的 min-height 是 300px
    （为居中时兜住「列表变短导致整体跳动」），但本弹窗的内容永远够高，
@@ -954,17 +992,23 @@ const STYLES = `
    直接参考「档次窗口」（.dim-jh-windowModal）那两条 ——
    ① 实边框 1px border-l2（暗色主题下最可靠的「窗口边界」）；
    ② 内描边 inset 半透明白（浅色主题下 border-l2 太淡，第二道保险）。
-   ⚠️ 只加在设置弹窗上，**不动通用 .dim-jh-modal** —— 其它弹窗没报障，
-      统一改会扩大回归面（与 .dim-jh-windowModal 的注释同一取向）。
+   ⚠️⚠️ **那两条已于 2026-12-08 上提到 .dim-jh-modal 基类**（用户要求「全部
+      弹窗都要有边界」）⇒ 本类不再单独声明，自动继承。别再抄回来。
    ⚠️ 分区间距**保持 8/10**（用户明确要求，不做紧凑化）。
    ⚠️ 840 是宽度上限，不是固定宽：窄窗口仍按 min(840px, 100%) 收缩。 */
 .dim-jh-settingsModal {
   width: min(840px, 100%);
   max-height: min(940px, calc(100vh - 48px));
-  border: 1px solid var(--dsw-alias-border-l2);
-  box-shadow:
-    inset 0 0 0 1px color-mix(in srgb, var(--dsw-alias-label-primary, #fff) 8%, transparent),
-    0 16px 48px rgba(0, 0, 0, 0.38);
+  /**
+   * ⚠️⚠️ **边界那两条已删除（2026-12-08 方案 A）**。
+   *
+   * 它们原先只加在这里（+ 档位弹窗），而另外 12 个弹窗没有 ⇒ 用户报障
+   * 「供应商卡片里的全部弹窗都要像档位弹窗那样有明显边界」。
+   * 现在**只在 .dim-jh-modal 基类声明一次**，本类自动继承。
+   * ⇒ 不要再往这里加回来（一处判据，漏不了）。
+   *
+   * 本类现在**只**负责宽度 840 / 高度上限 940。
+   */
 }
 /* 列表区独立滚动：头部与说明固定，模型多时只滚中间 */
 /* ⚠️ overflow-x: hidden 是**兜底**，不是主修复（主修复见下方 grid 的 minmax）。
@@ -1972,8 +2016,13 @@ col.dim-jh-ledgerColAccount { width: 12.68%; }
  * 3. **内描边** inset 0 0 0 1px 半透明白：让边框在**浅色主题**下也看得见
  *    （浅色下 border-l2 本身已经很淡）。
  *
- * ⚠️ 只加在 .dim-jh-windowModal 上，**不动通用 .dim-jh-modal** ——
- *    其它弹窗（模型列表 / 备份 / 额度）用户没报障，统一改会扩大回归面。
+ * ⚠️ **2026-12-08 更新**：下面第 1、3 条（实边框 / 内描边）**已上提到
+ *    .dim-jh-modal 基类** —— 用户要求「供应商卡片里的全部弹窗都要像档位弹窗
+ *    那样有明显边界」，而改前只有本类与设置弹窗有。现在全仓一处声明。
+ *    ⇒ 本类保留的是第 2 条（更深的遮罩，仍只对档位弹窗生效，因为它是
+ *      「全屏焦点」性质），其边界自动继承基类。
+ * ⚠️ 旧注释里那句「不动通用 .dim-jh-modal，统一改会扩大回归面」**已作废**
+ *    （用户 2026-12-08 明确要求统一全部弹窗）。
  */
 .dim-jh-windowModal {
   min-height: 0;
@@ -2009,12 +2058,16 @@ col.dim-jh-ledgerColAccount { width: 12.68%; }
    * 闭合（我在这条上已经踩了三次 —— esbuild 报「Expected ";" but found ...」）。
    */
   max-height: min(760px, calc(100vh - 48px));
-  /* ① 实边框：暗色主题下最可靠的「窗口边界」 */
-  border: 1px solid var(--dsw-alias-border-l2);
-  /* ② 内描边：浅色主题下的第二道保险（border-l2 在浅色下太淡） */
-  box-shadow:
-    inset 0 0 0 1px color-mix(in srgb, var(--dsw-alias-label-primary, #fff) 8%, transparent),
-    0 16px 48px rgba(0, 0, 0, 0.38);
+  /**
+   * ⚠️⚠️ **边界那两条已删除（2026-12-08 方案 A）**。
+   *
+   * 改前这里写着「① 实边框」+「② 内描边」，与 .dim-jh-settingsModal 重复，
+   * 而另外 12 个弹窗都没有 —— 用户报障「加类似档位弹窗的边界」。
+   * 现在那两条**只在 .dim-jh-modal 基类上声明一次**，本类自动继承。
+   * ⇒ 不要再往这里加回来：一处判据，漏不了。
+   *
+   * 本类现在**只**负责「高度上限」（下面那条）与「min-height 压回 0」。
+   */
 }
 /* ③ 该弹窗的遮罩再压暗一档（与上面同一条需求） */
 .dim-jh-modalOverlay:has(> .dim-jh-windowModal) {

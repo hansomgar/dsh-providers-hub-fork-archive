@@ -222,11 +222,24 @@ describe('设置弹窗尺寸：用户明确要求「加宽加高、不要下拉�
   })
 
   it('★★ 边界参考「档次窗口」：实边框 + 内描边（暗色/浅色主题下都看得见）', () => {
-    const rule = /\.dim-jh-settingsModal\s*\{([^}]*)\}/.exec(stylesSource)
-    const body = rule?.[1] ?? ''
-    expect(body, '缺少实边框 ⇒ 深色主题下与背景几乎同色（用户报障形态）')
+    /**
+     * ★★★ **2026-12-08 改判**：这两条已从 `.dim-jh-settingsModal` **上提到
+     * `.dim-jh-modal` 基类**（用户要求「供应商卡片里的全部弹窗都要有明显边界」）。
+     *
+     * ⇒ 断言改到基类；同时**反向断言**设置弹窗不得再各写一份
+     *   （防「三处声明」回潮 —— 那正是「别人有边界、这个没有」的成因）。
+     */
+    const baseRule = /\.dim-jh-modal\s*\{([^}]*)\}/.exec(stylesSource)
+    const baseBody = baseRule?.[1] ?? ''
+    expect(baseBody, '基类缺少实边框 ⇒ 深色主题下与背景几乎同色（用户报障形态）')
       .toMatch(/border:\s*1px solid var\(--dsw-alias-border-l2/)
-    expect(body, '缺少内描边 ⇒ 浅色主题下边框太淡').toMatch(/inset\s+0\s+0\s+0\s+1px/)
+    expect(baseBody, '基类缺少内描边 ⇒ 浅色主题下边框太淡').toMatch(/inset\s+0\s+0\s+0\s+1px/)
+
+    const settingsRule = /\.dim-jh-settingsModal\s*\{([^}]*)\}/.exec(stylesSource)
+    const settingsBody = settingsRule?.[1] ?? ''
+    expect(settingsBody, '★ 设置弹窗不得再各写一份 border（已上提基类）')
+      .not.toMatch(/border:\s*1px solid/)
+    expect(settingsBody, '★ 设置弹窗不得再各写一份 inset 描边').not.toMatch(/inset/)
   })
 
   it('★★ 分区间距保持原样（用户要求 8/10，不做紧凑化）', () => {

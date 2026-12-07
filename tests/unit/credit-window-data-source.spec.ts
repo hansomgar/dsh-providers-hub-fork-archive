@@ -76,11 +76,24 @@ describe('分档窗口的视觉区分（与背景同色的根因）', () => {
   const CSS = join(process.cwd(), 'plugin-src', 'client', 'jet-hub-styles.js')
 
   it('★★★ 弹窗必须有**实边框**（暗色主题下阴影看不见）', () => {
+    /**
+     * ★★★ **2026-12-08 改判**：实边框已从 `.dim-jh-windowModal` **上提到
+     * `.dim-jh-modal` 基类**（用户要求「供应商卡片里的全部弹窗都要有明显边界」）。
+     *
+     * ⚠️ 所以现在断言的是**基类**，而不是档位弹窗自己 —— 档位弹窗靠继承得到，
+     *    这也正是「一处判据、漏不了」的意义。
+     * ⚠️ 反向断言保留：档位弹窗**不得**再各写一份（否则又回到三处声明）。
+     */
     const css = readFileSync(CSS, 'utf8')
-    const rule = /\.dim-jh-windowModal \{([^}]*)\}/.exec(css)
-    expect(rule, '应有 .dim-jh-windowModal 规则').not.toBeNull()
-    const body = rule[1].replace(/\/\*[\s\S]*?\*\//g, '')
-    expect(body, '必须有 border（窗口边界）').toMatch(/border:\s*1px solid/)
+    const base = /\.dim-jh-modal \{([^}]*)\}/.exec(css)
+    expect(base, '应有 .dim-jh-modal 规则').not.toBeNull()
+    const body = base![1]!.replace(/\/\*[\s\S]*?\*\//g, '')
+    expect(body, '★★★ 基类必须有 border（全部弹窗的窗口边界）').toMatch(/border:\s*1px solid/)
+
+    const windowRule = /\.dim-jh-windowModal \{([^}]*)\}/.exec(css)
+    expect(windowRule, '应有 .dim-jh-windowModal 规则').not.toBeNull()
+    const windowBody = windowRule![1]!.replace(/\/\*[\s\S]*?\*\//g, '')
+    expect(windowBody, '★ 档位弹窗不得再各写一份 border（已上提基类）').not.toMatch(/border:\s*1px solid/)
   })
 
   it('★★ 遮罩要比通用的更暗（弹窗浮起的视觉信号）', () => {
@@ -95,11 +108,25 @@ describe('分档窗口的视觉区分（与背景同色的根因）', () => {
     expect(Number(m[1]), '遮罩不透明度必须 >= 0.5（通用是 0.32）').toBeGreaterThanOrEqual(0.5)
   })
 
-  it('⚠️ 只改分档窗口，不动通用弹窗（避免扩大回归面）', () => {
+  it('★★★ 通用弹窗**也要**有实边框（2026-12-08 用户改判，本条已反转）', () => {
+    /**
+     * ★★★ **本条断言已被用户反转**。
+     *
+     * 旧断言（2026-11-20）是「通用弹窗不得加实边框 —— 我们只给 windowModal 加」，
+     * 理由是「其它弹窗用户没报障，统一改会扩大回归面」。
+     *
+     * **用户 2026-12-08 明确要求**：
+     * > 「给供应商卡片中的全部弹窗（如模型弹窗）加上类似档位弹窗（已有）的
+     * >  窗体边界描边效果」
+     *
+     * ⇒ 旧顾虑被用户裁定推翻。现在 14 个弹窗必须**都有**边界，而判据只在
+     *    `.dim-jh-modal` 基类声明**一次**。
+     */
     const css = readFileSync(CSS, 'utf8')
     const base = /\.dim-jh-modal \{[^}]*\}/.exec(css)
     expect(base, '通用 .dim-jh-modal 必须存在').not.toBeNull()
-    // 通用弹窗不应有实边框（我们只给 windowModal 加）
-    expect(base[0], '通用弹窗不得加实边框（只改分档窗口）').not.toMatch(/border:\s*1px solid/)
+    expect(base![0], '★★★ 通用弹窗必须加实边框（用户 2026-12-08 要求全部弹窗都有边界）')
+      .toMatch(/border:\s*1px solid/)
+    expect(base![0], '★★★ 通用弹窗必须有 inset 内描边').toMatch(/box-shadow:[^;]*inset/)
   })
 })
