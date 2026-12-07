@@ -51,6 +51,16 @@ import {
 //    服务端一套、客户端一套必然漂移。
 import type { PromotionCandidateRow } from './promotion-tooltip.js'
 import type { BuddyCredential, BuddyRemoteModel } from './buddy.js'
+/**
+ * ★ **官方快照补充徽标**（2026-12-07）：只补 `glm-5.3` / `deepseek-v4.1-flash`
+ * 这两条「官方桌面有、live 没有」的徽标。详见该文件头的五条硬约束。
+ */
+import { officialBadgeByModelId, type OfficialBadgeOverride } from './buddy-official-badges.js'
+import {
+  promotionBadgeFor,
+  type ModelPromotion,
+  type ModelPromotionBadgeValue,
+} from './model-promotions.js'
 import { CODEBUDDY, resolveUserAgent, type BuddyFallbackModel, type BuddyProduct } from './product.js'
 import { normalizeHarnessMessages } from './message-shape.js'
 import { projectRequestImage, type ImageRequestTarget } from './image-budget.js'
@@ -241,6 +251,14 @@ export interface BuddyAdapterOptions {
    * 「无法判定」处理（`complete = got`，与 `normalizeLoadResult` 同口径）。
    */
   catalogComplete?: () => boolean | undefined
+  /**
+   * ★ **环境变量快照**（2026-12-07，可选）：只用于读
+   * `DSH_BUDDY_OFFICIAL_BADGES`（官方快照补充徽标的开关）。
+   *
+   * ⚠️ 缺省时读 `process.env` ⇒ 生产行为不变；单测可注入固定环境，
+   * 不必改全局 `process.env`（那会污染同文件其它用例）。
+   */
+  env?: NodeJS.ProcessEnv
   /**
    * 读取一张图片的原始字节（图片输入必需）。
    *
@@ -2063,6 +2081,14 @@ export class BuddyAdapter extends LlmAdapter {
    * 现在只剩 `toCatalogEntry`（本家私有形状 + 三级 context 查找 + 同名消歧）。
    */
   private readonly catalog: ModelCatalog
+  /**
+   * ★ **官方快照补充徽标表**（2026-12-07）：模型 id → 覆盖项。
+   *
+   * ⚠️ **只在 live 完全没有徽标时**被读（调用点用 `??` 短路）⇒ 上游一旦
+   * 自己下发，本表立刻让位。构造时一次性建立，只读。
+   * ⚠️ 非 `buddy` 产品时该表为空（见 `officialBadgeFallback`）。
+   */
+  private readonly officialBadges: ReadonlyMap<string, OfficialBadgeOverride>
   /** 远端下发的模型元数据（id → 能力），listModels/resolveModel/stream 共用。 */
   private remoteMeta: ReadonlyMap<string, BuddyRemoteModel> = new Map()
   /** 远端下发的模型上下文窗口（/v3/config data.models[].maxInputTokens）。 */
@@ -2100,6 +2126,14 @@ export class BuddyAdapter extends LlmAdapter {
         .map((model) => [model.id, model.contextWindow as number]),
     )
     // ⚠️ 共享骨架（Task 7c）：门控 → 读目录 → 黑名单 → 回填 → 三态。
+    /**
+     * ★ **官方快照补充徽标表**（2026-12-07）。
+     * ⚠️ 只有 `buddy`（国内版）用：该表取证自官方 WorkBuddy 桌面客户端，
+     *    与国际版 `workbuddy` 的目录是两套，套在那边会是错误数据。
+     */
+    this.officialBadges = this.product.id === 'buddy'
+      ? officialBadgeByModelId(options.env ?? process.env)
+      : new Map()
     this.catalog = createModelCatalog(
       { accountPool: options.accountPool },
       {
@@ -2519,6 +2553,14 @@ export class BuddyAdapter extends LlmAdapter {
         // ⚠️ 兜底表**没有** promos：它是编译期快照，活动是运行时事实（红线：
         // 静态表必然腐坏）。远端缺席 ⇒ 该条不写徽标，而不是猜一枚。
         ...remote?.promos !== undefined ? { promos: remote.promos } : {},
+        /**
+         * ★★ **常驻等级标记必须同样显式搬运**（2026-12-07 拆出 `tier` 时补）。
+         *
+         * 本函数是**白名单式重建** —— 不在这里写一行，`tier` 就会被静默丢弃，
+         * 症状是「订阅优先」徽标整条消失而零报错（与 `promos` 那次同型）。
+         * ⚠️ 兜底表同样没有 tier（编译期快照）。
+         */
+        ...remote?.tier !== undefined ? { tier: remote.tier } : {},
       }
     })
     // ⚠️ 追加「被 agent 引用但不在兜底表」的模型（见本方法注释的例外说明）。
@@ -2734,7 +2776,18 @@ export class BuddyAdapter extends LlmAdapter {
     // 「有没有」与「是哪一枚」各读一次的话，跨过窗口边界那一分钟会得到
     // 前者 undefined、后者一枚徽标，写进对象字面量就是一个 badge: undefined 键
     // （三态被破坏，宿主那条路的白名单更严）。
-    const badge = buddyModelBadge(model.promos, this.options.now?.() ?? Date.now())
+    const nowMs = this.options.now?.() ?? Date.now()
+    /**
+     * ★★★ **live 徽标优先；仅当 live 完全没有时，才用官方快照补充表**
+     * （2026-12-07，`buddy-official-badges.ts`）。
+     *
+     * ⚠️ **顺序不能反**：上游一旦自己下发，本表必须立刻让位 ——
+     * 否则等于用一份静态快照覆盖真实数据（本仓红线：静态表必然腐坏）。
+     * ⚠️ 只对 `buddy`（CodeBuddy/WorkBuddy 国内版）生效：该表来自官方
+     * WorkBuddy 桌面客户端，与 `workbuddy`（国际版）的目录是两套。
+     */
+    const liveBadge = buddyModelBadge(model.promos, model.tier, nowMs)
+    const badge = liveBadge ?? this.officialBadgeFallback(model.id, nowMs)
     const contextWindow = this.remoteContextWindows.get(model.id)
       ?? this.productFallbackContextWindows.get(model.id)
       ?? CONTEXT_WINDOWS.get(model.id)
@@ -2775,6 +2828,41 @@ export class BuddyAdapter extends LlmAdapter {
           }
         : {},
     }
+  }
+
+  /**
+   * ★★★ **官方快照补充徽标**（2026-12-07，`buddy-official-badges.ts`）。
+   *
+   * 只在该模型 **live 完全没有徽标** 时被调用（调用点已做 `??` 短路）。
+   *
+   * ⚠️ 只在 `buddy` 产品启用：该表取证自官方 WorkBuddy 桌面客户端（国内版），
+   *    与 `workbuddy`（国际版）的目录是两套，套用在那边会是错误数据。
+   * ⚠️ `kind` → tone 的映射**复用** `promotionToneByLabel` 的同一套语义规则
+   *    （把 label 交给它判），不在这里另写一份颜色表。
+   * ⚠️ 本方法**不往目录里加模型**：模型列表永远由远端决定。
+   */
+  private officialBadgeFallback(
+    modelId: string,
+    nowMs: number,
+  ): ModelPromotionBadgeValue | undefined {
+    if (this.product.id !== 'buddy') return undefined
+    const override = this.officialBadges.get(modelId)
+    if (override === undefined) return undefined
+    /**
+     * ⚠️ 用 `promotionBadgeFor` 而不是自己拼 tone：tone 的语义映射只有一份
+     * （`model-promotions.ts` 的 `PROMO_TONE_BY_LABEL`）。这里造一条最小
+     * 常驻活动交给它 —— `standingEligible: true` + 无 schedule ⇒ 恒生效。
+     */
+    const synthetic: ModelPromotion = {
+      id: 'official-override:' + modelId,
+      source: override.kind === 'tier' ? 'tier' : 'promotion',
+      modelIds: [modelId],
+      badge: { label: override.label },
+      timeDeclared: false,
+      standingEligible: true,
+      priority: 0,
+    }
+    return promotionBadgeFor([synthetic], nowMs)
   }
 
   /**

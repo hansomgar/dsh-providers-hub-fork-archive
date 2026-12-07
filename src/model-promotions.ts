@@ -716,15 +716,38 @@ export function promotionBadgeColor(promotion: ModelPromotion): string | undefin
 }
 
 /**
- * 上游 hex 颜色 → 宿主语义档。
+ * ★★★ **按徽标语义定色**（2026-12-07，语义优先于上游 hex）。
  *
- * ## 为什么映射而不是原样送颜色
+ * ## 为什么必须语义优先（用户报障的成因）
  *
- * 宿主的 badge 只认 tone（四档），由主题 token 上色，从而在每个主题下都保证可读；
- * 任意 hex 做不到这件事。所以就近映射：绿色（CN 每个「免费/折扣」活动用的都是它）
- * → success；蓝 → info；暖色（琥珀/红）→ warning；**其余 neutral，不替上游发明含义**。
+ * 同一个语义在不同上游版本/账号下的 hex 会**漂移**，实测：
  *
- * 上游没给颜色（Qoder promotion、腾讯 modelTiers）同样落 neutral —— 实测如此，不是兜底。
+ * | 语义 | 官方快照 hex | 当前 live hex | 原 RGB 判定 |
+ * |---|---|---|---|
+ * | 夜间折扣 | `#009273`（绿）| `#1E90FF`（蓝）| 绿 → success / 蓝 → **info** ❌ |
+ * | 订阅优先 | 无 color | 无 color | 恒 **neutral** |
+ *
+ * ⇒ 按 RGB 判会让「夜间折扣」在两种账号下一个绿一个蓝，用户看到的是
+ * 「同一个活动，颜色怎么变了」。改成**先按文案语义定档，Hex 只做兜底**。
+ *
+ * ## ⚠️⚠️ 只管**腾讯系**，而 `promotionTone` 是**全 provider 共用**的
+ *
+ * 第一版把语义映射直接塞进 `promotionTone`，全量测试当场抓出两处外溢：
+ *
+ * | 受害者 | 上游文案 | 第一版误判 | 正确 |
+ * |---|---|---|---|
+ * | **raccoon** | 「限时折扣至11月22日」（**与腾讯同字**，但上游不给 color）| 语义判绿 | **neutral** |
+ * | **trae** | 「会员专属」（用户指定绿）| 命中「会员」→ 灰 | **success** |
+ *
+ * raccoon 那条**无法靠文案区分**（两边都是「限时折扣」）⇒ 语义映射**不能**
+ * 放进共用的 `promotionTone`。现在的分工：
+ *
+ * - `promotionTone`（本函数，**全 provider 共用**）：只做 RGB → tone，保持原语义；
+ * - `tencentPromotionTone`（下方）：**只给 buddy 用**的语义增强，
+ *   由 `buddyModelBadge` 显式调用。
+ *
+ * ⚠️ 这就是「同一语义不得有两套判据」与「不得跨 provider 外溢」的交叉点：
+ *    判据只有一份（下文那张表），但**入口是 provider 专属的**。
  */
 export function promotionTone(promotion: ModelPromotion): ModelPromotionTone {
   const color = promotionBadgeColor(promotion)
@@ -749,6 +772,59 @@ export function promotionTone(promotion: ModelPromotion): ModelPromotionTone {
   // 暖色（琥珀/红）意思是「选之前先看看这句」。
   if (r > b + 24) return 'warning'
   return 'neutral'
+}
+
+/**
+ * ★★★ **腾讯系（buddy）专用的语义定色表**（2026-12-07）。
+ *
+ * ## 为什么单独一个入口，而不是塞进 `promotionTone`
+ *
+ * `promotionTone` 是**全 provider 共用**的，而腾讯这几条文案会与别家**同字不同义**：
+ *
+ * | 文案 | 腾讯（官方快照）| raccoon（上游不给 color）|
+ * |---|---|---|
+ * | 「限时折扣至11月22日」| 绿 `#009273` | **必须 neutral**（不替上游发明）|
+ *
+ * ⇒ 文案本身**不足以区分**，必须由**调用方**（buddy 侧）决定用不用这张表。
+ * 这样判据仍然只有一张表（本常量），但入口是 provider 专属的。
+ *
+ * ## 映射（用户 2026-12-07 定案：订阅优先用灰）
+ *
+ * | 腾讯文案 | tone | 取证 |
+ * |---|---|---|
+ * | 限时免费 / 免费 / Free now | `warning`（红）| 官方快照 `#FF0000` |
+ * | 夜间折扣 / 闲时折扣 / 限时折扣 | `success`（绿）| 官方快照 `#009273` |
+ * | **订阅优先** | **`neutral`（灰）** | 用户指定 |
+ *
+ * ⚠️ `错峰使用` 刻意**不收**：上游当前给蓝 `#1E90FF`（→ info），用户没要求改，
+ *    收进来就是替上游发明语义。
+ * ⚠️ 匹配是**包含**而非全等：上游会带后缀（如「夜间折扣至11月22日」）。
+ */
+const TENCENT_TONE_BY_LABEL: readonly { pattern: RegExp; tone: ModelPromotionTone }[] = [
+  { pattern: /限时免费|^免费$|free\s*now/i, tone: 'warning' },
+  { pattern: /夜间折扣|闲时折扣|限时折扣/, tone: 'success' },
+  { pattern: /订阅优先/, tone: 'neutral' },
+]
+
+/** 腾讯文案 → 语义档；没命中返回 undefined（交给 `promotionTone` 的 RGB 判定）。 */
+export function tencentToneByLabel(promotion: ModelPromotion): ModelPromotionTone | undefined {
+  const label = promotion.badge.label ?? ''
+  for (const entry of TENCENT_TONE_BY_LABEL) {
+    if (entry.pattern.test(label)) return entry.tone
+  }
+  return undefined
+}
+
+/**
+ * ★★★ **腾讯系语义优先的定色**（2026-12-07）：`buddyModelBadge` 专用。
+ *
+ * 语义优先、RGB 兜底 —— 这样上游把「夜间折扣」从绿改成蓝时，颜色不会漂。
+ *
+ * ⚠️ **不要**把它当成 `promotionTone` 的替代品：别家调用 `promotionTone` 时会
+ *    走回纯 RGB 判定（raccoon 的「限时折扣」必须保持 neutral）。
+ */
+export function tencentPromotionTone(promotion: ModelPromotion): ModelPromotionTone {
+  return tencentToneByLabel(promotion) ?? promotionTone(promotion)
 }
 
 /**

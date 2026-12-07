@@ -87,6 +87,11 @@ function makeCredential(): BuddyCredential {
 function makeBuddyAdapter(overrides: {
   remoteModels?: () => Promise<BuddyRemoteModel[]>
   now?: () => number
+  /**
+   * ⚠️ **必须透传**：官方快照补充徽标由它决定是否启用。
+   * 不透传 ⇒ 用例里传了也不生效（`as never` 会吞掉多余属性）。
+   */
+  env?: NodeJS.ProcessEnv
 } = {}): BuddyAdapter {
   return new BuddyAdapter({
     credentialRef: credentialRef('BUDDY_ACCESS_TOKEN'),
@@ -100,6 +105,7 @@ function makeBuddyAdapter(overrides: {
     } as never,
     ...overrides.remoteModels === undefined ? {} : { fetchRemoteModels: overrides.remoteModels },
     ...overrides.now === undefined ? {} : { now: overrides.now },
+    ...overrides.env === undefined ? {} : { env: overrides.env },
   } as never)
 }
 
@@ -196,7 +202,12 @@ describe('★ 全链路：上游报文 → 宿主 badge 字段', () => {
 
   it('★ 编译期兜底表路径不写 badge（活动是运行时事实，静态表里没有）', async () => {
     // 红线「静态表必然腐坏」⇒ 不许在兜底表里编一枚。变异：给兜底表加假 promos ⇒ 红。
-    const adapter = makeBuddyAdapter({}) // 无 fetchRemoteModels ⇒ 恒用兜底表
+    //
+    // ⚠️ **必须关掉官方快照补充表**（2026-12-07）：那条腿是**显式取证的白名单**
+    //    （带 sourceVersion/verifiedAt），性质与「静态兜底表自带活动」不同。
+    //    不关掉的话，`glm-5.3` 会经由补充表拿到「订阅优先」⇒ 本条假红。
+    //    补充表本身由 `buddy-official-badges.spec.ts` 单独覆盖。
+    const adapter = makeBuddyAdapter({ env: { DSH_BUDDY_OFFICIAL_BADGES: '0' } }) // 无 fetchRemoteModels ⇒ 恒用兜底表
     const listed = await adapter.listModels('buddy')
     expect(listed.length, '兜底表应给出条目').toBeGreaterThan(0)
     for (const row of listed) expect('badge' in row).toBe(false)
@@ -246,7 +257,8 @@ describe('★ 全链路：上游报文 → 宿主 badge 字段', () => {
     }
     const liveAdapter = makeBuddyAdapter({ remoteModels: async () => [live], now: NIGHT_SH })
     expect(rowOf(await liveAdapter.listModels('buddy'), 'glm-5.2').badge)
-      .toEqual({ text: '限时免费', tone: 'neutral' })
+      // ★ 2026-12-07：限时免费按语义映射为 warning（红），与官方 `Free now` 同色。
+      .toEqual({ text: '限时免费', tone: 'warning' })
   })
 
   it('★★ 持久化往返的第二入口：validUntil 落成字符串时**判为不在窗口内**', async () => {
@@ -276,7 +288,8 @@ describe('★ 全链路：上游报文 → 宿主 badge 字段', () => {
       now: NIGHT_SH,
     })
     expect(rowOf(await okAdapter.listModels('buddy'), 'glm-5.2').badge)
-      .toEqual({ text: '限时免费', tone: 'neutral' })
+      // ★ 2026-12-07：限时免费按语义映射为 warning（红），与官方 `Free now` 同色。
+      .toEqual({ text: '限时免费', tone: 'warning' })
   })
 
   it('★★ 边界访问器读的是**已落地的目录**：有窗口给时刻，没窗口给 undefined', async () => {

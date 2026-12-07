@@ -18,7 +18,9 @@ import {
   nextPromotionEdgeMs,
   parseTencentPromotions,
   promotionBadgeFor,
+  selectPromotionAt,
   sortPromotions,
+  tencentPromotionTone,
   type ModelPromotion,
   type ModelPromotionBadgeValue,
 } from './model-promotions.js'
@@ -552,8 +554,21 @@ export interface BuddyRemoteModel {
    * —— 徽标是「此刻」的函数，见 src/model-promotions.ts 的取舍 1。
    * ⚠️ **没命中任何活动时该键整个缺席**，于是下游能用「键在不在」区分
    * 「上游说没有活动」与「没读到上游」—— 两者都是空表，含义完全不同。
+   * ⚠️⚠️ **只装 `modelPromotions`**（限时活动）。`modelTiers` 见 {@link tier}。
    */
   promos?: readonly ModelPromotion[]
+  /**
+   * ★★★ **常驻等级标记**（`modelTiers` 解析结果，2026-12-07 从 `promos` 拆出）。
+   *
+   * 语义：订阅等级优先（如「订阅优先」），**无时间窗、通常无 color**。
+   * 官方客户端把它放在 `model.tier`、与 `model.promotions` 并列。
+   *
+   * ⚠️ 为什么要拆：混在 `promos` 里会被价格活动按 priority 压掉，且无 color
+   * 会被 `promotionTone` 判成 `neutral` —— 但它是**常驻**语义，不该与限时活动
+   * 抢同一个位。
+   * ⚠️ 取的是 `promotionsById` 排序后的第一条（即最高 priority 的 tier）。
+   */
+  tier?: ModelPromotion
   /**
    * 是否被**某个 agent 引用**（即服务端声明「该模型可在对话里选择」）。
    *
@@ -851,8 +866,17 @@ export function parseModelsFromConfig(body: unknown): BuddyRemoteModel[] {
   // 判据在 parsePromotions，含 x 前后缀 / factor 0 = 免费 / 无窗口 0x 占位等实测规则），
   // 本表回答「上游给了哪句活动文案、它在什么时间窗内成立」（徽标腿）。
   // 两者读同一个 `data` ⇒ **零新增请求**；判据**各归各的**，谁也不许「顺手统一」。
+  //
+  // ⚠️⚠️ **tier 必须与 promotion 分开**（2026-12-07）：
+  // `modelTiers` 是常驻等级标记（无时间窗、无 color），`modelPromotions` 是限时活动。
+  // 原先两者一起塞进 `promos` ⇒ tier 被 price 活动按 priority 压掉、且无 color
+  // 被渲染成 neutral。现在 `tier` 独立挂到模型上，由 `buddyModelBadge` 做
+  // 「活动优先、其次 tier」的选择。
   const promotionCandidatesById = promotionsById(
-    parseTencentPromotions(record.modelPromotions, record.modelTiers, 'Asia/Shanghai', warnPromotion),
+    parseTencentPromotions(record.modelPromotions, undefined, 'Asia/Shanghai', warnPromotion),
+  )
+  const tierCandidatesById = promotionsById(
+    parseTencentPromotions(undefined, record.modelTiers, 'Asia/Shanghai', warnPromotion),
   )
 
   // 收集**全部** agent 引用的 id（含 craft/ask/plan/cli）。
@@ -883,6 +907,13 @@ export function parseModelsFromConfig(body: unknown): BuddyRemoteModel[] {
     const rate = normalizeCreditsRate(meta?.credits)
     const discounted = promotions.get(id)
     const promos = promotionCandidatesById.get(id)
+    /**
+     * ⚠️ `modelTiers` 可能有多个条目命中同一模型（如 tier-standard 与自定义 tier）。
+     * `promotionsById` 已按 priority 降序并合并同语义条目 ⇒ 取第一条即最高优先级的
+     * 常驻等级标记。
+     */
+    const tiers = tierCandidatesById.get(id)
+    const tier = tiers?.[0]
     parsed.push({
       id,
       name: remoteName ?? displayNameForModel(id),
@@ -890,6 +921,7 @@ export function parseModelsFromConfig(body: unknown): BuddyRemoteModel[] {
       ...rate !== undefined ? { creditsRate: rate } : {},
       ...discounted !== undefined ? { discountedCreditsRate: discounted } : {},
       ...promos !== undefined ? { promos } : {},
+      ...tier !== undefined ? { tier } : {},
       ...agentReferencedIds.has(id) ? { agentReferenced: true } : {},
     })
   }
@@ -1094,9 +1126,50 @@ function warnPromotion(message: string): void {
  */
 export function buddyModelBadge(
   promos: readonly ModelPromotion[] | undefined,
+  /**
+   * ★ **常驻等级标记**（`modelTiers`，2026-12-07 拆出）。
+   *
+   * 选择顺序：**生效中的限时活动优先，其次常驻等级**。
+   * 理由：活动是时效性更强的价格事件，用户此刻需要看到它；
+   * 等级是长期事实，活动结束后它自然会露出来。
+   *
+   * ⚠️ 官方客户端两枚是并列字段（`model.tier` + `model.promotions`），
+   * 但宿主徽标契约只允许一枚 ⇒ 必须定序。选定「活动优先」。
+   */
+  tier?: ModelPromotion,
   nowMs: number = Date.now(),
 ): ModelPromotionBadgeValue | undefined {
-  return promotionBadgeFor(promos, nowMs)
+  /** ① 先找生效中的限时活动。 */
+  const fromPromos = tencentBadgeFor(promos, nowMs)
+  if (fromPromos !== undefined) return fromPromos
+  /** ② 没有生效活动 ⇒ 用常驻等级（tier 无时间窗，`promotionStandingAt` 恒真）。 */
+  if (tier !== undefined) {
+    return tencentBadgeFor([tier], nowMs)
+  }
+  return undefined
+}
+
+/**
+ * ★★★ **腾讯系语义定色的徽标求值**（2026-12-07）。
+ *
+ * 与 `promotionBadgeFor` 的唯一差别：tone 走 `tencentPromotionTone`
+ * （语义优先、RGB 兜底），而不是全 provider 共用的 `promotionTone`。
+ *
+ * ⚠️ 为什么不能直接改 `promotionTone`：它被 raccoon / trae / lobsterai 等
+ * 共用，而「限时折扣」在腾讯是绿、在 raccoon 因上游不给 color 必须 neutral，
+ * 文案**同字不同义** ⇒ 只能在 buddy 这个入口做语义增强。
+ */
+function tencentBadgeFor(
+  promotions: readonly ModelPromotion[] | undefined,
+  nowMs: number,
+): ModelPromotionBadgeValue | undefined {
+  const selected = selectPromotionAt(promotions, nowMs)
+  if (selected === undefined) return undefined
+  const en = selected.badge.labelEn ?? selected.badge.label
+  return {
+    text: selected.badge.label === en ? en : { en, zh: selected.badge.label },
+    tone: tencentPromotionTone(selected),
+  }
 }
 
 /**

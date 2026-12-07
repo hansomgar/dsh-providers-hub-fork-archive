@@ -554,15 +554,41 @@ function promotionCandidatesFromModels(
   return byId
 }
 
-/** 把活动候选并入模型列表（只补 `promos`，其余字段不动）。 */
+/**
+ * 把活动候选并入模型列表（只补 `promos`，其余字段不动）。
+ *
+ * ## ⚠️⚠️ 必须**按 id 合并**，不能「有 promos 就跳过」（2026-12-07 修复）
+ *
+ * 改前是 `if (model.promos !== undefined) return model`。而 scoped 端点**会**
+ * 下发 `promos`（但只带它自己那份、通常是**已过期**的活动），于是 config 里
+ * 那条**有效的**活动永远进不来：
+ *
+ * | 模型 | scoped 给的 | config 给的 | 改前结果 |
+ * |---|---|---|---|
+ * | `hy4flash-free` | 202611（已过期）| 202611 + 202612（有效）| 只剩过期 ⇒ **无徽标** |
+ *
+ * 改后按 promotion id 合并：
+ * - 同 id ⇒ **保留 config 那一条**（权威来源，schedule 完整）；
+ * - 不同 id ⇒ 并集（过期 + 有效都留着，由 `selectPromotionAt` 挑此刻生效的）。
+ *
+ * ⚠️ 顺序是 `config` 覆盖 `scoped`（id 相同才覆盖），与 `mergeRemoteModels`
+ * 「同 id 以 scoped 为准」是**不同维度**：那边整条模型取 scoped（元数据更全），
+ * 这边只是活动候选按 id 取 config（活动表只在 config 里有完整版）。
+ */
 function applyPromotionCandidates(
   models: readonly BuddyRemoteModel[],
   candidates: ReadonlyMap<string, readonly ModelPromotion[]>,
 ): BuddyRemoteModel[] {
   return models.map((model) => {
-    if (model.promos !== undefined) return model
-    const promos = candidates.get(model.id)
-    return promos === undefined ? model : { ...model, promos }
+    const incoming = candidates.get(model.id)
+    if (incoming === undefined || incoming.length === 0) return model
+    const existing = model.promos
+    if (existing === undefined || existing.length === 0) return { ...model, promos: incoming }
+    /** config（incoming）覆盖 scoped（existing）的同 id 条目。 */
+    const byId = new Map<string, ModelPromotion>()
+    for (const promotion of existing) byId.set(promotion.id, promotion)
+    for (const promotion of incoming) byId.set(promotion.id, promotion)
+    return { ...model, promos: [...byId.values()] }
   })
 }
 
