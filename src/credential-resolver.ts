@@ -1276,10 +1276,36 @@ export function createCredentialResolver<TCredential>(
             })
             if (freePicked.ok) {
               /**
-               * ⚠️ 把选中的号**提到最前**，其余保持 `freeCandidates` 原序：
-               * 后面的循环仍然逐个尝试凭据（选中号凭据坏了要能继续往下走），
-               * 但**第一个就是排序第一**。
+               * ★★★ **免费模型也要推进游标**（2026-12-07 用户定案）。
+               *
+               * 用户原话：「免费模型在开启循环请求开关后，也是要循环换号的」。
+               *
+               * ## 为什么必须推进
+               *
+               * 只传 `sameTierRoundRobin: true` 而不写游标 ⇒ `select()` 永远读不到
+               * 上次用了谁 ⇒ 每次都取「档首」 ⇒ **固定同一个账号**（实测 A→A→A）。
+               * 推进后与主路径一致（A→B→C）。
+               *
+               * ## 为什么不再担心「污染」
+               *
+               * 我原先顾虑：免费模型不耗积分，写游标会影响主路径顺序。
+               * 但游标语义就是「上次用了谁」，免费请求也是真实请求
+               * ⇒ 理应推进（用户已确认这个语义）。
+               *
+               * ⚠️ 判据与上面传参**完全同源**：开关开 + 无显式起点。
+               * ⚠️ 只在**真的选中了**才写（`freePicked.ok`），失败不推进。
                */
+              if (deps.pool.sameTierRoundRobin?.(providerId) === true
+                && freeStartId === undefined
+                && sessionId !== undefined
+                && sessionId.length > 0) {
+                deps.pool.setTierRoundRobinCursor?.(
+                  providerId,
+                  sessionId,
+                  ROUND_ROBIN_TIER_KEY,
+                  freePicked.account.id,
+                )
+              }
               freeRanked = [
                 freeCandidates.find((c) => c.id === freePicked.account.id) ?? freeCandidates[0]!,
                 ...freeCandidates.filter((c) => c.id !== freePicked.account.id),

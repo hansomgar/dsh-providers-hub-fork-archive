@@ -99,8 +99,30 @@ describe('★★★ 自建选号腿的入口条件', () => {
       .replace(/\/\*[\s\S]*?\*\//g, '')
     const at = r.indexOf('plan.selector.select(freeCandidates')
     expect(at, '免费分支锚点失效').toBeGreaterThan(0)
-    const body = r.slice(at, at + 2600)
+    const body = r.slice(at, at + 3400)
     expect(body, '★★★ 免费分支必须传 sameTierRoundRobin').toContain('sameTierRoundRobin: true')
     expect(body, '★★ 免费分支也要传 highestCreditFirst').toContain('highestCreditFirst: true')
+  })
+
+  it('★★★ 免费模型分支必须**推进游标**（否则固定同一个号）', () => {
+    /**
+     * 用户定案（2026-12-07）：
+     * > 「免费模型在开启循环请求开关后，也是要循环换号的」
+     *
+     * ⚠️ 只传开关而不写游标 ⇒ `select()` 永远读不到上次用了谁
+     * ⇒ 每次取档首 ⇒ 实测 A→A→A（固定）。
+     * 实测对照：推进游标后 A→B→C→A。
+     */
+    const r = readFileSync(join(ROOT, 'src/credential-resolver.ts'), 'utf8')
+      .replace(/(^|[^:])\/\/[^\n]*/g, (_, p: string) => p)
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+    const at = r.indexOf('plan.selector.select(freeCandidates')
+    expect(at, '免费分支锚点失效').toBeGreaterThan(0)
+    const body = r.slice(at, at + 3400)
+    expect(
+      body,
+      '★★★ 免费分支选中后必须 setTierRoundRobinCursor 推进游标',
+    ).toContain('setTierRoundRobinCursor')
+    expect(body, '★ 必须用同一个 tier key').toContain('ROUND_ROBIN_TIER_KEY')
   })
 })
