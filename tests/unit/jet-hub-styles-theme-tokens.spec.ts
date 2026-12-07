@@ -73,6 +73,20 @@ describe('★ Jet Hub 语义色走主题变量', () => {
   // **原值**（逐字拷贝自 baseline 的 `jet-hub-styles.js`）。新增样式规则若引入新组合，
   // 必须先在 baseline 上确认那个字面量确实是原值，再登记到这里 —— 不许顺手加。
   const FALLBACK_SNAPSHOT = new Set<string>([
+    /**
+     * ★ 2026-12-07：对话框模型选择器 chip 四档的兜底值。
+     *
+     * ⚠️ 这四个 token 在宿主里**确实存在**（`state-success-primary` 101 次、
+     *    `state-warn-primary`、`state-business-primary`、`label-secondary`），
+     *    兜底值只为「token 缺失时仍可见」而设 —— 这正是「列表没颜色」那个
+     *    缺陷的修法：改前写的是宿主**不存在**的 `--dsw-alias-status-*`（0 次）。
+     * ⚠️ 色值与 `.dim-jh-modelPromoBadge`（供应商弹窗，硬编码 hex）**逐字相同**，
+     *    保证两处颜色一致（用户 2026-12-07 要求）。
+     */
+    '--dsw-alias-label-secondary|#b4b4b8',
+    '--dsw-alias-state-success-primary|#009273',
+    '--dsw-alias-state-warn-primary|#d93026',
+    '--dsw-alias-state-business-primary|#2f7cf6',
     '--dsw-alias-bg-danger|#fdecea',
     '--dsw-alias-bg-layer-1|#fff',
     '--dsw-alias-bg-layer-2|#f4f5f7',

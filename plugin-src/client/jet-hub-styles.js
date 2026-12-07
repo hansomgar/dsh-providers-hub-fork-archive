@@ -4116,16 +4116,43 @@ col.dim-jh-ledgerColAccount { width: 12.68%; }
 .dim-jh-modelLabel { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; vertical-align: baseline; white-space: nowrap; }
 .dim-jh-modelLabelName { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dim-jh-modelPromoChip { flex: none; display: inline-flex; align-items: center; padding: 0 6px; border: 1px solid transparent; border-radius: 999px; font-size: 11px; line-height: 16px; white-space: nowrap; }
-/* 宿主四档语义色：与宿主 Tag 的 tone 同名同数，取宿主自己的 alias token,
-   从而在每个主题下都可读。外来渠道的徽标走这一组（数据来自宿主目录,
-   我们只照画，不替上游发明含义）。 */
-.dim-jh-modelPromoChip[data-tone='neutral'] { color: var(--dsw-alias-label-secondary); background: color-mix(in srgb, var(--dsw-alias-label-secondary) 12%, transparent); border-color: color-mix(in srgb, var(--dsw-alias-label-secondary) 24%, transparent); }
-.dim-jh-modelPromoChip[data-tone='info'] { color: var(--dsw-alias-status-info); background: color-mix(in srgb, var(--dsw-alias-status-info) 12%, transparent); border-color: color-mix(in srgb, var(--dsw-alias-status-info) 24%, transparent); }
-.dim-jh-modelPromoChip[data-tone='success'] { color: var(--dsw-alias-status-success); background: color-mix(in srgb, var(--dsw-alias-status-success) 12%, transparent); border-color: color-mix(in srgb, var(--dsw-alias-status-success) 24%, transparent); }
-.dim-jh-modelPromoChip[data-tone='warning'] { color: var(--dsw-alias-status-warning); background: color-mix(in srgb, var(--dsw-alias-status-warning) 12%, transparent); border-color: color-mix(in srgb, var(--dsw-alias-status-warning) 24%, transparent); }
-/* 自家渠道：颜色是**上游 hex 原话**（内联 style 覆盖上面这组），缺色时
-   落 neutral。上游发什么色就画什么色，插件不做二次创作。 */
-.dim-jh-modelPromoChip[data-tone='upstream'] { color: var(--dsw-alias-status-success); background: color-mix(in srgb, var(--dsw-alias-status-success) 12%, transparent); border-color: color-mix(in srgb, var(--dsw-alias-status-success) 24%, transparent); }
+/* ══════════════════════════════════════════════════════════════════════════
+   对话框模型选择器的四档语义色（2026-12-07 修复）
+
+   ## ⚠️⚠️ 改前四档全都没有颜色（用户报障「列表根本没有颜色」）
+
+   根因：这里写的是 --dsw-alias-status-info / -success / -warning，
+   而宿主根本没有这三个变量（在 app.asar 里实测出现 0 次）：
+
+   | 变量                                | 宿主出现次数 |
+   |---|---|
+   | --dsw-alias-status-success          | 0 ❌ 写错了 |
+   | --dsw-alias-state-success-primary   | 101 ✅ 真的 |
+
+   ⇒ var() 解析不到 ⇒ 该属性整条失效 ⇒ 颜色回落成继承值。
+   表现正是「有边框占位但没颜色」。
+
+   ⚠️ 为什么 neutral 那档一直正常：它用的是 --dsw-alias-label-secondary，
+      这个变量宿主确实有。这也是「只坏三档」的原因。
+
+   ## 现在的颜色来源（与供应商弹窗同一组色值）
+
+   - success → #009273（绿）、warning → #d93026（红）、info → #2f7cf6（蓝）
+     —— 与 .dim-jh-modelPromoBadge 完全一致，保证「两处颜色相同」（用户要求）。
+   - 仍写 var(..., #hex)：宿主将来补上 state-* token 时自动跟随主题，
+     没有时用同一个 hex 兜底。
+   - ⚠️ 绝不能再用 --dsw-alias-status-*（那三个变量不存在）。
+   ══════════════════════════════════════════════════════════════════════════ */
+.dim-jh-modelPromoChip[data-tone='neutral'] { color: var(--dsw-alias-label-secondary, #b4b4b8); background: color-mix(in srgb, var(--dsw-alias-label-secondary, #b4b4b8) 12%, transparent); border-color: color-mix(in srgb, var(--dsw-alias-label-secondary, #b4b4b8) 24%, transparent); }
+/* 🟢 success：免费类（限时免费 / 免费 / Free now）—— 与弹窗同色 #009273。 */
+.dim-jh-modelPromoChip[data-tone='success'] { color: var(--dsw-alias-state-success-primary, #009273); background: color-mix(in srgb, var(--dsw-alias-state-success-primary, #009273) 14%, transparent); border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary, #009273) 34%, transparent); }
+/* 🔴 warning：等级门槛（订阅优先 / 会员专属 / Pro Only）—— 与弹窗同色 #d93026。 */
+.dim-jh-modelPromoChip[data-tone='warning'] { color: var(--dsw-alias-state-warn-primary, #d93026); background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d93026) 14%, transparent); border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d93026) 34%, transparent); }
+/* 🔵 info：折扣类（夜间折扣 / 闲时折扣 / 限时折扣 / 错峰）—— 与弹窗同色 #2f7cf6。 */
+.dim-jh-modelPromoChip[data-tone='info'] { color: var(--dsw-alias-state-business-primary, #2f7cf6); background: color-mix(in srgb, var(--dsw-alias-state-business-primary, #2f7cf6) 14%, transparent); border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary, #2f7cf6) 34%, transparent); }
+/* 旧入口 data-tone=upstream：保留兼容，与 success 同色。
+   ⚠️ 2026-12-07 起选择器已改用 promotionTone 四档，本档只为外部嵌入方保留。 */
+.dim-jh-modelPromoChip[data-tone='upstream'] { color: var(--dsw-alias-state-success-primary, #009273); background: color-mix(in srgb, var(--dsw-alias-state-success-primary, #009273) 14%, transparent); border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary, #009273) 34%, transparent); }
 
 /* ── 限流中断后「解禁再继续」 ─────────────────────────────────────────────
    ① 报错行行尾的切换按钮（原生 DOM 增强，见 rate-limit-resume.js）；
