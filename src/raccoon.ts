@@ -20,6 +20,7 @@
  */
 
 import { createCipheriv, randomBytes } from 'node:crypto'
+import { RACCOON_BROWSER_IDENTITY } from './raccoon-fingerprint.js'
 
 /** API 基址。 */
 export const RACCOON_API_BASE = 'https://xiaohuanxiong.com'
@@ -374,24 +375,50 @@ export function raccoonDisplayName(model: RaccoonModelMeta): string {
  */
 export function raccoonHeaders(
   credential: RaccoonCredential,
-  opts: { platform?: string; version?: string } = {},
+  opts: { platform?: string; version?: string; page?: string } = {},
 ): Record<string, string> {
+  /**
+   * ★★★ **官方业务端点的指纹**（Profile A，2026-12-09 抓包实测）。
+   *
+   * `/api/web/auth/*`、`/api/web/points/*`、`/api/web/office/*` 这些请求在官方
+   * 是 **Electron 渲染层**（`商汤小浣熊.exe`）发的，与对话层（Python SDK）
+   * **是两套完全不同的 UA 与头集**：
+   *
+   * | 层 | UA | 头数 |
+   * |---|---|---|
+   * | 业务（本函数）| `Mozilla/5.0 … 商汤小浣熊/1.3.0 … Electron/41.0.1` | 19 |
+   * | 对话 | `AsyncOpenAI/Python 2.8.0` | 26 |
+   *
+   * ⚠️ 用错就露馅；也别「合并成一套」——官方自己就是两套客户端。
+   *
+   * ⚠️ UA 与 `Origin` 含**中文**（`商汤小浣熊`）：Node 的 `fetch` 要求头值是
+   *    ByteString（≤0xFF），直接传中文会抛 `ERR_INVALID_CHAR` ⇒ 必须先用
+   *    **latin1 承载 UTF-8 字节**（字符码 0–255，线上落的就是原始 UTF-8）。
+   *
+   * ⚠️ 删掉的两个头：`X-Org-Code`（167+452 条抓包 **0 次**）、
+   *    `X-Client-Device-ID`（官方 Profile A 没有这个头）。
+   */
+  const B = RACCOON_BROWSER_IDENTITY
+  /** 中文头值的 latin1 承载（fetch 的 ByteString 限制）。 */
+  const asByteString = (text: string): string => Buffer.from(text, 'utf8').toString('latin1')
   const headers: Record<string, string> = {
-    Accept: 'application/json',
-    'Content-Type': 'application/json',
+    Accept: B.accept,
+    'Content-Type': B.contentType,
     Authorization: `Bearer ${credential.access_token}`,
-    // 个人账号为空串；客户端总是发送该头
-    'X-Org-Code': credential.office_identity ?? '',
-    'X-Raccoon-Language': 'zh',
-  }
-  if (opts.platform !== undefined && opts.platform.length > 0) {
-    headers['X-Client-Platform'] = opts.platform
-  }
-  if (opts.version !== undefined && opts.version.length > 0) {
-    headers['X-Client-Version'] = opts.version
-  }
-  if (credential.device_id !== undefined && credential.device_id.length > 0) {
-    headers['X-Client-Device-ID'] = credential.device_id
+    'Accept-Encoding': B.acceptEncoding,
+    'Accept-Language': B.acceptLanguage,
+    'User-Agent': asByteString(B.userAgent),
+    'X-Client-Name': B.clientName,
+    'X-Client-Version': opts.version ?? B.clientVersion,
+    'X-Client-Platform': opts.platform ?? B.clientPlatform,
+    'X-Client-Page': opts.page ?? B.clientPageMain,
+    'sec-ch-ua': B.secChUa,
+    'sec-ch-ua-mobile': B.secChUaMobile,
+    'sec-ch-ua-platform': B.secChUaPlatform,
+    Origin: B.origin,
+    'Sec-Fetch-Site': B.secFetchSite,
+    'Sec-Fetch-Mode': B.secFetchMode,
+    'Sec-Fetch-Dest': B.secFetchDest,
   }
   return headers
 }

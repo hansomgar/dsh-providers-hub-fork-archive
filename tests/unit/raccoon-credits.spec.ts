@@ -403,10 +403,17 @@ describe('★ claimRaccoonDailyCheckin（每日签到）', () => {
       expect(outcome.credit).toBe(300)
     }
     expect(outcome.coversToday, '本渠道的结果就是按今天的余额差算的').toBe(true)
-    // 顺序：先读余额，再触发，再读余额（账单位于其后，仅作兜底）
-    expect(seen[0]).toContain('/points/v1/balance')
-    expect(seen[1]).toContain('/office/v3/setting_info')
-    expect(seen[2]).toContain('/points/v1/balance')
+    /**
+     * 顺序（v1.3.0 起多了一次**前置探测**）：
+     *   0. `setting_info` —— 探 `daily_point_claim`（本用例的响应里**没有**该字段
+     *      ⇒ 走不到「需手动领取」分支，继续老路径）
+     *   1. 余额(before) → 2. 触发(`setting_info`) → 3. 余额(after)
+     *   账单位于其后，仅作兜底。
+     */
+    expect(seen[0]).toContain('/office/v3/setting_info')
+    expect(seen[1]).toContain('/points/v1/balance')
+    expect(seen[2]).toContain('/office/v3/setting_info')
+    expect(seen[3]).toContain('/points/v1/balance')
   })
 
   it('★ 差额为 0 但今天账单已有 daily_grant ⇒ already-claimed（不是 claimed）', async () => {

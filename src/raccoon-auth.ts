@@ -186,7 +186,8 @@ export function readRaccoonThinking(value: unknown): RaccoonThinkingCap | undefi
     if (cap.supported || cap.can_disable || rawLevels.length > 0 || 'default_level' in cap) return undefined
   } else if (!cap.supported) {
     /** 规则 3 */
-    if (!cap.can_disable || rawLevels.length > 0 || cap.default_level !== 'off') return undefined
+    /** ⚠️ 规则3：`can_disable` 必须为 **false**（写反成 `!can_disable` 会把合法表全丢掉）。 */
+    if (cap.can_disable || rawLevels.length > 0 || cap.default_level !== 'off') return undefined
   } else {
     /** 规则 4 + 5 */
     let previous = 0
@@ -710,11 +711,22 @@ export class RaccoonAuth extends Service {
         `${this.product.apiBase}${this.product.llmApiPrefix}/model_catalog`,
         {
           method: 'GET',
+          /**
+           * ★★★ **官方目录请求的指纹**（Profile B，2026-12-09 抓包实测）。
+           *
+           * ⚠️ 目录**不走 OpenAI SDK** —— 官方在这里是 `box-agent-acp.exe` 用
+           * **httpx 裸请求**发的，只有 5–6 个头，UA 是 `python-httpx/0.28.1`。
+           * 旧代码发 `Accept: application/json` + `X-Org-Code` +
+           * `X-Raccoon-Language` 那套（官方一次都没发过）。
+           *
+           * ⚠️ 该端点**每 20 分钟 × 每账号**调用一次，是全插件最高频的业务请求。
+           */
           headers: {
-            Accept: 'application/json',
+            Accept: '*/*',
+            'Accept-Encoding': 'gzip, deflate',
+            Connection: 'keep-alive',
+            'User-Agent': 'python-httpx/0.28.1',
             Authorization: `Bearer ${credential.access_token}`,
-            'X-Org-Code': credential.office_identity ?? '',
-            'X-Raccoon-Language': 'zh',
           },
           signal: AbortSignal.timeout(20_000),
         },

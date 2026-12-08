@@ -886,11 +886,88 @@ export async function fetchRaccoonTodayDailyGrants(
  * 读不到就退到账单判据 —— 账单也说没有时才算「今天没发」。这条短路顺序
  * 是刻意的：余额端点偶尔 5xx 时不该让用户看到「签到失败」。
  */
+/**
+ * ★★★ 读 `GET /office/v3/setting_info` 里的 `daily_point_claim`（v1.3.0 新增）。
+ *
+ * 官方字段形状（2026-12-09 抓包）：
+ *
+ * ```json
+ * {"enabled":true,"status":"claimable","points":300,
+ *  "business_date_timestamp":1796745600000}
+ * ```
+ *
+ * `status` 实测两态：`claimable`（今天还没领）/ `claimed`（今天已领）。
+ *
+ * ⚠️ 取不到时返回 `undefined`（**不是**「没有这件事」）—— 与 null 语义一致。
+ */
+export async function fetchRaccoonDailyClaimState(
+  product: RaccoonProduct,
+  credential: RaccoonCredential,
+  fetcher: typeof fetch = fetch,
+): Promise<{ status: string; points: number } | undefined> {
+  try {
+    const response = await fetcher(`${product.apiBase}${RACCOON_OFFICE_PREFIX}/setting_info`, {
+      headers: raccoonHeaders(credential),
+      signal: AbortSignal.timeout(20_000),
+    })
+    if (!response.ok) return undefined
+    const payload = await response.json() as { data?: { daily_point_claim?: unknown } }
+    const raw = payload.data?.daily_point_claim
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+    const claim = raw as Record<string, unknown>
+    if (typeof claim.status !== 'string') return undefined
+    return { status: claim.status, points: typeof claim.points === 'number' ? claim.points : 0 }
+  } catch {
+    return undefined
+  }
+}
+
 export async function claimRaccoonDailyCheckin(
   product: RaccoonProduct,
   credential: RaccoonCredential,
   fetcher: typeof fetch = fetch,
 ): Promise<ClaimOutcome> {
+  /**
+   * ★★★ **v1.3.0 起「每日积分」改为手动领取**（2026-12-09 抓包实测）。
+   *
+   * 官方公告原文（`office/v3/messages`）：
+   * > 「12 月 9 日起，每日积分调整为**手动领取**，额度及使用有效期不变。」
+   *
+   * 机制变化（三条都有抓包证据）：
+   *
+   * | 版本 | 每日 300 的到账方式 |
+   * |---|---|
+   * | ≤ v1.2.9 | 调 `GET /office/v3/setting_info` 即自动发放（按天幂等） |
+   * | **v1.3.0** | `POST /points/v2/daily-claim/prepare` 拿 `claim_token`，再 `POST /points/v2/daily-claim` **带 `captcha_param`** |
+   *
+   * ⚠️⚠️ 第 2 步的 `captcha_param` 是**阿里云无痕验证**载荷（`sceneId`/`certifyId`/
+   * `deviceToken`/`data`，约 4 KB）。用户界面**看不到任何验证码交互**，
+   * 但服务端真的校验 —— 实测三组对照：
+   *
+   * | 请求体 | 结果 |
+   * |---|---|
+   * | `{claim_token}`（缺该字段） | 400 `COMMON_REQUEST_BODY_INVALID`「body empty or json invalid」（**误导性错误**）|
+   * | `{claim_token, captcha_param:"{}"}` | 400 **`POINTS_DAILY_CLAIM_CAPTCHA_INVALID`**「验证失败，请重新验证」|
+   *
+   * ⇒ **插件不做自动领取**（绕过验证码 = 绕过风控）。改为如实告知用户去官方客户端领。
+   */
+  const claimState = await fetchRaccoonDailyClaimState(product, credential, fetcher)
+  if (claimState !== undefined && claimState.status === 'claimed') {
+    return {
+      kind: 'already-claimed',
+      message: `今日每日积分（${claimState.points}）已领取`,
+      coversToday: true,
+    }
+  }
+  if (claimState !== undefined && claimState.status === 'claimable') {
+    return {
+      kind: 'inactive',
+      actionRequired: true,
+      coversToday: false,
+      message: `每日 ${claimState.points} 积分自 v1.3.0 起改为**手动领取**（需阿里云无痕验证，插件无法自动完成）：`
+        + '请打开「商汤小浣熊」桌面客户端，在积分面板点一下领取今日积分。',
+    }
+  }
   const before = await fetchRaccoonCreditBalance(product, credential, fetcher)
   const triggered = await triggerRaccoonDailyGrant(product, credential, fetcher)
   if (!triggered.ok) {
