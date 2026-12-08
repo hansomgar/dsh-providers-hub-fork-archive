@@ -57,7 +57,7 @@ import {
  * 只有 raw socket 能做到头名大小写/顺序/UTF-8 字节三者全保真。
  * 证据与三种传输层的对照见 `docs/agent-notes/providers-raccoon-wire-alignment.md`。
  */
-import { raccoonWireFetch, type RaccoonWireHeader, type RaccoonWireRequest } from './raccoon-wire.js'
+import { raccoonWireFetch, type RaccoonWireHeader, type RaccoonWireRequest, raccoonOfficialFetch } from './raccoon-wire.js'
 import { projectRequestImage, type ImageRequestTarget } from './image-budget.js'
 import { planSessionTitleThinking } from './session-title.js'
 import { nextPromotionEdgeMs, promotionBadgeFor, raccoonPromotionCandidate } from './model-promotions.js'
@@ -611,7 +611,8 @@ export class RaccoonAdapter extends LlmAdapter {
   constructor(private readonly options: RaccoonAdapterOptions) {
     super()
     this.product = options.product ?? RACCOON
-    this.fetchImpl = wrapFetchForErrorBody(options.fetchImpl ?? fetch)
+    /** ⚠️ 生产默认走 raw TLS（业务端点也要复刻官方头序）；注入桩则原样使用。 */
+    this.fetchImpl = wrapFetchForErrorBody(options.fetchImpl ?? raccoonOfficialFetch)
     this.fetchStubInjected = options.fetchImpl !== undefined
     this.chatHost = new URL(this.product.apiBase).hostname
     this.fallbackIndex = new Map(this.product.fallbackModels.map((model) => [model.id, model]))
@@ -976,7 +977,7 @@ export class RaccoonAdapter extends LlmAdapter {
      * ⚠️ 放在**凭据解析之后**（不是之前）：它需要 `access_token`。
      */
     await ensureRaccoonSessionConfirmed(
-      this.product, credential, this.options.fetchImpl ?? fetch, options.signal,
+      this.product, credential, this.options.fetchImpl ?? raccoonOfficialFetch, options.signal,
     )
     /**
      * 当前请求实际使用的账号 id（请求级轮换的记账键）。
@@ -1193,7 +1194,7 @@ export class RaccoonAdapter extends LlmAdapter {
        *    审计实测：`iam/confirm` 只对 A 号发过，续期/换号后的 B 号**从未确认**。
        */
       await ensureRaccoonSessionConfirmed(
-      this.product, credential, this.options.fetchImpl ?? fetch, options.signal,
+      this.product, credential, this.options.fetchImpl ?? raccoonOfficialFetch, options.signal,
     )
       // ⚠️ **必须跟着重新反查账号 id**（PR !71 审计发现）：`resolveCredential`
       // 是「池优先」的（`src/index.ts` 的 raccoon 分支先 `getAvailableAccount`
@@ -1272,7 +1273,7 @@ export class RaccoonAdapter extends LlmAdapter {
           credential = next.credential
           // ★ 换成**另一个账号** ⇒ 它的令牌从没确认过（见上一条同因）。
           await ensureRaccoonSessionConfirmed(
-      this.product, credential, this.options.fetchImpl ?? fetch, options.signal,
+      this.product, credential, this.options.fetchImpl ?? raccoonOfficialFetch, options.signal,
     )
           activeAccountId = next.entry.id
           response = await send()

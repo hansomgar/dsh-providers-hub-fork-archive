@@ -33,6 +33,8 @@ import type { ClaimOutcome } from '../../src/credits.js'
 // ⚠️ 2026-11-01：Magicrew 两站的**完整 URL** 断言要用到两个 product 常量
 //   （只断路径片段的话两站路径逐字符相同 ⇒ 原理上无法区分）。
 import { MAGICREW, MAGICREW_INTL } from '../../src/magicrew-product.js'
+import { claimRaccoonDailyCheckin } from '../../src/raccoon-credits.js'
+import { RACCOON } from '../../src/raccoon-product.js'
 
 /**
  * 端点级哨兵表的注入点（`vi.hoisted` 让它在 `vi.mock` 的**提升**工厂里可见）。
@@ -964,13 +966,14 @@ describe('★ 不支持签到的渠道：文案必须指明「该产品无此能
    * 本用例立刻变红（旧的那条文案断言已随结论反转而删除）。
    */
   it('★ raccoon 的签到打到办公端 setting_info，并按余额差判 claimed', async () => {
-    const { call, pool, credentials } = makeRpc(undefined, { ...emptyAuths(), raccoon: {} })
-    await seed(pool, 'raccoon', 'rc-1', 'RACCOON_ACCOUNT_CLAIM')
-    await credentials.set('RACCOON_ACCOUNT_CLAIM', JSON.stringify({ access_token: 'AT-R' }))
-
     const seen: string[] = []
     let balanceCalls = 0
-    vi.stubGlobal('fetch', async (input: string | URL | Request) => {
+    /**
+     * ⚠️ 业务端点默认已改 **raw TLS**（`raccoonOfficialFetch`）⇒ 不能再用
+     * `vi.stubGlobal('fetch')` 去拦；这里把桩**显式注入**到 auth 替身。
+     * 其余断言（必须打 setting_info / 不得发 buddy 式预检）原样保留。
+     */
+    const stubFetcher = (async (input: string | URL | Request) => {
       const url = String(input)
       seen.push(url)
       const json = (body: unknown) => new Response(JSON.stringify(body), {
@@ -992,7 +995,16 @@ describe('★ 不支持签到的渠道：文案必须指明「该产品无此能
         })
       }
       return json({ code: 0, data: { items: [] } })
+    }) as unknown as typeof fetch
+
+    const { call, pool, credentials } = makeRpc(undefined, {
+      ...emptyAuths(),
+      raccoon: {
+        claimDailyCheckin: async (cred: never) => await claimRaccoonDailyCheckin(RACCOON, cred, stubFetcher),
+      },
     })
+    await seed(pool, 'raccoon', 'rc-1', 'RACCOON_ACCOUNT_CLAIM')
+    await credentials.set('RACCOON_ACCOUNT_CLAIM', JSON.stringify({ access_token: 'AT-R' }))
 
     const result = await call('credits.claimAll', { provider: 'raccoon' })
     expect(result.ok, `raccoon 应被接受，实际 error=${result.error?.message}`).toBe(true)

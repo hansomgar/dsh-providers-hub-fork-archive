@@ -20,6 +20,7 @@
  */
 
 import { Service, type Context } from '@deepseek-ai/cordis'
+import { raccoonOfficialFetch } from './raccoon-wire.js'
 import { credentialRef, type CredentialRef } from '@deepseek-ai/dsh-credentials'
 import type { AccountPool } from './account-pool.js'
 import type { ClaimOutcome, CreditBalance } from './credits.js'
@@ -437,7 +438,8 @@ export class RaccoonAuth extends Service {
 
   /** 注入的 fetch（测试用）；默认为全局 fetch。 */
   private get fetchImpl(): typeof fetch {
-    return this.options.fetcher ?? fetch
+    /** ⚠️ 生产默认走 raw TLS；显式注入的桩（单测）不受影响。 */
+    return this.options.fetcher ?? raccoonOfficialFetch
   }
 
   /**

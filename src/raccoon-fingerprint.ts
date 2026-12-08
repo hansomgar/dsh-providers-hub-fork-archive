@@ -70,7 +70,13 @@ export const RACCOON_CHAT_IDENTITY = Object.freeze({
  * ⚠️ `clientVersion` 在此层**没有 v 前缀**（`1.3.0`），而对话层是 `v1.3.0`。
  */
 export const RACCOON_BROWSER_IDENTITY = Object.freeze({
-  acceptEncoding: 'gzip, deflate, br, zstd',
+  /**
+   * ⚠️ 官方原值含 `zstd`（`gzip, deflate, br, zstd`），我们**故意去掉 zstd**：
+   * Node 22 的 `zlib` 没有 zstd 解压（Node 24 才有），声明了却解不开会让
+   * 业务端点整个读不到（实测 `response.json()` 直接抛）。**声明与实现必须一致** ——
+   * 这比「多一个和官方一致的 token 却收不到有效响应」划算得多。
+   */
+  acceptEncoding: 'gzip, deflate, br',
   connection: 'keep-alive',
   accept: '*/*',
   contentType: 'application/json',

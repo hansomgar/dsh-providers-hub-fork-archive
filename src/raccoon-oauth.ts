@@ -39,6 +39,7 @@ import {
   type RaccoonCredential,
 } from './raccoon.js'
 import { type RaccoonProduct } from './raccoon-product.js'
+import { raccoonOfficialFetch } from './raccoon-wire.js'
 import { ensureRaccoonSessionConfirmed } from './raccoon-iam-confirm.js'
 
 /**
@@ -223,7 +224,7 @@ async function postIamJson(
  */
 export async function createRaccoonQrTicket(
   product: RaccoonProduct,
-  fetcher: typeof fetch = fetch,
+  fetcher: typeof fetch = raccoonOfficialFetch,
 ): Promise<RaccoonQrTicket> {
   const { envelope, status: httpStatus } = await postIamJson(
     `${product.apiBase}${RACCOON_IAM_PREFIX}${RACCOON_IAM_QR_CREATE_PATH}`,
@@ -316,7 +317,7 @@ export function buildQrImageUrl(product: RaccoonProduct, ticket: RaccoonQrTicket
 export async function pollRaccoonQrLogin(
   product: RaccoonProduct,
   code: string,
-  fetcher: typeof fetch = fetch,
+  fetcher: typeof fetch = raccoonOfficialFetch,
 ): Promise<RaccoonQrPollResult> {
   let envelope: RaccoonIamEnvelope
   let httpStatus: number
@@ -379,7 +380,7 @@ export async function sendRaccoonSmsCode(
   product: RaccoonProduct,
   phone: string,
   captchaParam: string,
-  fetcher: typeof fetch = fetch,
+  fetcher: typeof fetch = raccoonOfficialFetch,
 ): Promise<void> {
   const { envelope } = await postJson(
     `${product.apiBase}${product.authApiPrefix}/send_sms`,
@@ -408,7 +409,7 @@ export async function loginRaccoonWithSmsCode(
   product: RaccoonProduct,
   phone: string,
   smsCode: string,
-  fetcher: typeof fetch = fetch,
+  fetcher: typeof fetch = raccoonOfficialFetch,
 ): Promise<RaccoonCredential> {
   const { envelope } = await postJson(
     `${product.apiBase}${product.authApiPrefix}/login_with_sms`,
@@ -450,7 +451,7 @@ function credentialFromEnvelope(envelope: RaccoonEnvelope): RaccoonCredential {
 export async function exchangeRaccoonAuthorizationCode(
   product: RaccoonProduct,
   authorizationCode: string,
-  fetcher: typeof fetch = fetch,
+  fetcher: typeof fetch = raccoonOfficialFetch,
 ): Promise<RaccoonCredential> {
   const { envelope } = await postJson(
     `${product.apiBase}${product.authApiPrefix}/login_with_authorization_code`,
@@ -478,7 +479,7 @@ export async function exchangeRaccoonAuthorizationCode(
 export async function refreshRaccoonCredential(
   product: RaccoonProduct,
   credential: RaccoonCredential,
-  fetcher: typeof fetch = fetch,
+  fetcher: typeof fetch = raccoonOfficialFetch,
 ): Promise<RaccoonCredential> {
   const { envelope, status } = await postJson(
     `${product.apiBase}${product.authApiPrefix}/refresh`,
@@ -519,7 +520,7 @@ export async function refreshRaccoonCredential(
 export async function fetchRaccoonUserInfo(
   product: RaccoonProduct,
   credential: RaccoonCredential,
-  fetcher: typeof fetch = fetch,
+  fetcher: typeof fetch = raccoonOfficialFetch,
 ): Promise<{ userId?: string; nickname?: string; officeIdentity?: string; phone?: string }> {
   // ★ IAM 业务会话确认（issue #147）：IAM 令牌直接调 user_info 会回 200901 ⇒
   //   登录后「补昵称」这一步静默失败，账号卡片永远没有名字。忽略返回值（尽力前置）。

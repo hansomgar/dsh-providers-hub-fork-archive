@@ -25,7 +25,7 @@
  * @module src/raccoon-wire
  */
 import { connect, type TLSSocket } from 'node:tls'
-import { gunzipSync, inflateSync, createGunzip, createInflate } from 'node:zlib'
+import { gunzipSync, inflateSync, brotliDecompressSync, createGunzip, createInflate, createBrotliDecompress } from 'node:zlib'
 import { Readable } from 'node:stream'
 import type { Transform } from 'node:stream'
 
@@ -200,7 +200,20 @@ function abortError(): Error {
  * ⚠️ 正文流是**惰性**的：调用方不消费就不会继续读 socket（背压友好）。
  */
 export async function raccoonWireRequest(req: RaccoonWireRequest): Promise<RaccoonWireResponse> {
-  const sock = await dial(req)
+  return await raccoonWireExchange(await dial(req), req)
+}
+
+/**
+ * 在**已连好的 socket** 上做一次完整 HTTP/1.1 交换（写请求 → 解析头 → 返回正文流）。
+ *
+ * ⚠️ 单独导出是为了**可测**：单测可以用普通 `net` 的本地服务端驱动整条解析链
+ * （chunked / gzip / brotli / Content-Length / 读空闲 / abort），
+ * 而不必伪造 TLS 证书。生产路径由 {@link raccoonWireRequest} 建连后调用它。
+ */
+export async function raccoonWireExchange(
+  sock: import('node:net').Socket,
+  req: RaccoonWireRequest,
+): Promise<RaccoonWireResponse> {
   const bodyBytes = req.body === undefined ? Buffer.alloc(0) : Buffer.from(req.body, 'utf8')
   sock.write(buildHead(req, bodyBytes))
   if (bodyBytes.length > 0) sock.write(bodyBytes)
@@ -258,13 +271,33 @@ export async function raccoonWireRequest(req: RaccoonWireRequest): Promise<Racco
   const encoding = (head.headers.get('content-encoding') ?? '').toLowerCase()
   const declaredLength = head.headers.get('content-length')
 
-  /** 正文解压链（gzip / deflate；br/zstd 不支持 —— 我们只声明 gzip, deflate）。 */
+  /** 正文解压链（gzip / deflate / br；zstd 不支持 ⇒ 请求头里也不声明它）。 */
   let inflate: Transform | undefined
   if (encoding.includes('gzip')) inflate = createGunzip()
   else if (encoding.includes('deflate')) inflate = createInflate()
+  /**
+   * ★ **brotli 必须支持**：官方业务端点的 `Accept-Encoding` 含 `br`，
+   * 而网关**真的**会回 brotli（实测：不解压时 `response.json()` 抛
+   *  `Unexpected token`，业务端点整体读不到）。Node 自带。
+   */
+  else if (encoding.includes('br')) inflate = createBrotliDecompress()
+  /**
+   * ⚠️ **zstd 不支持**：Node 22 的 `zlib` 没有 `createZstdDecompress`
+   * （Node 24 才有）⇒ 我们**不在请求头里声明 zstd**（见 `RACCOON_BROWSER_IDENTITY`），
+   * 否则网关可能回一个我们解不开的响应体。声明与实现必须一致。
+   */
 
   async function* textStream(): AsyncGenerator<string> {
-    let received = 0
+    /**
+     * ★★ **必须把「随响应头一起到达的那部分正文」计入 `received`**。
+     *
+     * 曾经的缺陷：`received` 从 0 起算、只在循环里累加，而小响应（余额 / 设置信息）
+     * 的整个 body 常常和响应头**同一个 TCP 段**到达 ⇒ 全在 `head.rest` 里
+     * ⇒ `received` 永远是 0 ⇒ `received >= content-length` 永不成立
+     * ⇒ 循环**一直等下一块数据**，靠调用方的 timeout 才断开
+     * （症状：业务端点「状态 200 但读不出 body」，读体抛 abort）。
+     */
+    let received = head.rest.length
     let pending: Buffer[] = head.rest.length > 0 ? (chunked ? decoder.push(head.rest) : [head.rest]) : []
 
     /** 把「原始正文块」转成文本（必要时先解压）。 */
@@ -292,6 +325,12 @@ export async function raccoonWireRequest(req: RaccoonWireRequest): Promise<Racco
 
     yield* emit(pending)
     pending = []
+    /** ★ 同上：head.rest 已收全时不能再进循环等数据。 */
+    if (chunked && decoder.finished) { sock.destroy(); return }
+    if (!chunked && declaredLength !== undefined && received >= Number(declaredLength)) {
+      sock.destroy()
+      return
+    }
 
     for (;;) {
       const chunk = await new Promise<Buffer | null>((resolve, reject) => {
@@ -367,5 +406,99 @@ export function decodeForTest(raw: Buffer, encoding: string): string {
   const e = encoding.toLowerCase()
   if (e.includes('gzip')) return gunzipSync(raw).toString('utf8')
   if (e.includes('deflate')) return inflateSync(raw).toString('utf8')
+  if (e.includes('br')) return brotliDecompressSync(raw).toString('utf8')
   return raw.toString('utf8')
+}
+
+/** 官方**业务端点**（Electron 渲染层）的 19 头顺序，逐字符照 2026-12-09 抓包。 */
+const BUSINESS_HEADER_ORDER: readonly string[] = [
+  'Connection',
+  'sec-ch-ua-platform',
+  'Authorization',
+  'sec-ch-ua',
+  'sec-ch-ua-mobile',
+  'X-Client-Page',
+  'User-Agent',
+  'X-Client-Version',
+  'X-Client-Name',
+  'Content-Type',
+  'X-Client-Platform',
+  'Accept',
+  'Origin',
+  'Sec-Fetch-Site',
+  'Sec-Fetch-Mode',
+  'Sec-Fetch-Dest',
+  'Accept-Encoding',
+  'Accept-Language',
+]
+
+/** 从 `RequestInit.headers` 里取出一张大小写不敏感的表。 */
+function headerEntriesOf(init: RequestInit | undefined): Map<string, string> {
+  const out = new Map<string, string>()
+  const raw = init?.headers
+  if (raw === undefined || raw === null) return out
+  if (Array.isArray(raw)) {
+    for (const [k, v] of raw) out.set(String(k).toLowerCase(), String(v))
+    return out
+  }
+  if (typeof (raw as Headers).forEach === 'function' && !(raw instanceof Map)) {
+    ;(raw as Headers).forEach((v, k) => out.set(k.toLowerCase(), v))
+    return out
+  }
+  for (const [k, v] of Object.entries(raw as Record<string, string>)) out.set(k.toLowerCase(), String(v))
+  return out
+}
+
+/**
+ * ★★★ **业务端点的 fetch 替身**：走 raw TLS 复刻官方 Profile A 的头序与字节。
+ *
+ * ## 为什么业务端点也要走 raw socket
+ *
+ * 官方业务请求是 **Electron 渲染层**发的，头序固定、`Connection` 首字母大写、
+ * `User-Agent` 含**中文**（`商汤小浣熊`）。`fetch` 三者都做不到：
+ *  - 它会**多发** `accept-language: *` / `sec-fetch-mode: cors`；
+ *  - `Connection` 被降级成小写并挪位；
+ *  - 中文头值只能靠 latin1 承载（本模块直接用 `Buffer` 落字节，无需那层技巧）。
+ *
+ * ## 与 `fetch` 的差异（刻意）
+ *
+ * - **不跟随 3xx**：业务端点全是 JSON API，正常不会重定向。真遇到 3xx 时
+ *   本函数会**回落到全局 `fetch`**（保留重定向语义，避免行为突变）。
+ * - 只支持 `string` / `URL` / `Request` 的第一参，与 `init.body` 为字符串的形态
+ *   —— 这正是本仓所有业务调用点的形状。
+ *
+ * ⚠️ 头值一律按 **latin1 取字节**（`Buffer.from(v, 'latin1')`）：
+ * `raccoonHeaders()` 已把中文 UA 编码成「UTF-8 字节的 latin1 承载」，
+ * 这样反解回去正好是原始 UTF-8 字节；纯 ASCII 值则恒等。
+ */
+export async function raccoonOfficialFetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
+  const url = typeof input === 'string'
+    ? input
+    : input instanceof URL ? input.toString() : input.url
+  const parsed = new URL(url)
+  const method = (init?.method ?? 'GET').toUpperCase()
+  const body = typeof init?.body === 'string' ? init.body : undefined
+  const provided = headerEntriesOf(init)
+
+  const headers: RaccoonWireHeader[] = [['Host', parsed.host]]
+  for (const name of BUSINESS_HEADER_ORDER) {
+    const value = provided.get(name.toLowerCase())
+    if (value === undefined) continue
+    headers.push([name, Buffer.from(value, 'latin1')])
+  }
+
+  const response = await raccoonWireFetch({
+    host: parsed.hostname,
+    path: parsed.pathname + parsed.search,
+    method: method === 'GET' ? 'GET' : 'POST',
+    headers,
+    ...body === undefined ? {} : { body },
+    ...init?.signal === undefined || init.signal === null ? {} : { signal: init.signal },
+  })
+
+  /** ⚠️ 业务端点正常不重定向；真遇到就交回全局 fetch，避免语义突变。 */
+  if (response.status >= 300 && response.status < 400) {
+    return await fetch(input as Parameters<typeof fetch>[0], init)
+  }
+  return response
 }

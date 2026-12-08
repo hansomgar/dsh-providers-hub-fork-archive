@@ -58,6 +58,7 @@ import {
   raccoonHeaders,
 } from './raccoon.js'
 import { ensureRaccoonSessionConfirmed } from './raccoon-iam-confirm.js'
+import { raccoonOfficialFetch } from './raccoon-wire.js'
 import {
   type RaccoonCredential,
 } from './raccoon.js'
@@ -473,7 +474,12 @@ function monthDayOf(ms: number): string {
 export async function fetchRaccoonCreditBalance(
   product: RaccoonProduct,
   credential: RaccoonCredential,
-  fetcher: typeof fetch = fetch,
+  /**
+   * ⚠️ 默认走 **raw TLS**（`raccoonOfficialFetch`）而不是全局 `fetch`：
+   * 业务端点官方是 Electron 渲染层发的，头序/大小写/中文 UA 只有 raw socket 能做到。
+   * 调用方显式注入的 fetcher（单测桩）不受影响。
+   */
+  fetcher: typeof fetch = raccoonOfficialFetch,
   options: RaccoonBalanceOptions = {},
 ): Promise<CreditBalance | null> {
   const envelope = await requestJson(
@@ -569,7 +575,12 @@ export async function fetchRaccoonCreditBalance(
 export async function claimRaccoonLoginReward(
   product: RaccoonProduct,
   credential: RaccoonCredential,
-  fetcher: typeof fetch = fetch,
+  /**
+   * ⚠️ 默认走 **raw TLS**（`raccoonOfficialFetch`）而不是全局 `fetch`：
+   * 业务端点官方是 Electron 渲染层发的，头序/大小写/中文 UA 只有 raw socket 能做到。
+   * 调用方显式注入的 fetcher（单测桩）不受影响。
+   */
+  fetcher: typeof fetch = raccoonOfficialFetch,
 ): Promise<ClaimOutcome> {
   const envelope = await requestJson(
     `${product.apiBase}${RACCOON_DESKTOP_PREFIX}/login/points/grant`,
@@ -751,7 +762,12 @@ async function fetchRaccoonIncomeBills(
 export async function fetchRaccoonOnboardingStatus(
   product: RaccoonProduct,
   credential: RaccoonCredential,
-  fetcher: typeof fetch = fetch,
+  /**
+   * ⚠️ 默认走 **raw TLS**（`raccoonOfficialFetch`）而不是全局 `fetch`：
+   * 业务端点官方是 Electron 渲染层发的，头序/大小写/中文 UA 只有 raw socket 能做到。
+   * 调用方显式注入的 fetcher（单测桩）不受影响。
+   */
+  fetcher: typeof fetch = raccoonOfficialFetch,
 ): Promise<{ claimed: boolean; points: number }> {
   const items = await fetchRaccoonIncomeBills(product, credential, fetcher)
   if (items === null) {
@@ -808,7 +824,12 @@ export interface RaccoonDailyGrantResult {
 export async function triggerRaccoonDailyGrant(
   product: RaccoonProduct,
   credential: RaccoonCredential,
-  fetcher: typeof fetch = fetch,
+  /**
+   * ⚠️ 默认走 **raw TLS**（`raccoonOfficialFetch`）而不是全局 `fetch`：
+   * 业务端点官方是 Electron 渲染层发的，头序/大小写/中文 UA 只有 raw socket 能做到。
+   * 调用方显式注入的 fetcher（单测桩）不受影响。
+   */
+  fetcher: typeof fetch = raccoonOfficialFetch,
 ): Promise<RaccoonDailyGrantResult> {
   const envelope = await requestJson(
     `${product.apiBase}${RACCOON_OFFICE_PREFIX}/setting_info`,
@@ -844,7 +865,12 @@ export async function triggerRaccoonDailyGrant(
 export async function fetchRaccoonTodayDailyGrants(
   product: RaccoonProduct,
   credential: RaccoonCredential,
-  fetcher: typeof fetch = fetch,
+  /**
+   * ⚠️ 默认走 **raw TLS**（`raccoonOfficialFetch`）而不是全局 `fetch`：
+   * 业务端点官方是 Electron 渲染层发的，头序/大小写/中文 UA 只有 raw socket 能做到。
+   * 调用方显式注入的 fetcher（单测桩）不受影响。
+   */
+  fetcher: typeof fetch = raccoonOfficialFetch,
   nowMs: number = Date.now(),
 ): Promise<{ total: number; entries: ReadonlyArray<{ name: string; points: number }> } | null> {
   const items = await fetchRaccoonIncomeBills(product, credential, fetcher)
@@ -903,7 +929,12 @@ export async function fetchRaccoonTodayDailyGrants(
 export async function fetchRaccoonDailyClaimState(
   product: RaccoonProduct,
   credential: RaccoonCredential,
-  fetcher: typeof fetch = fetch,
+  /**
+   * ⚠️ 默认走 **raw TLS**（`raccoonOfficialFetch`）而不是全局 `fetch`：
+   * 业务端点官方是 Electron 渲染层发的，头序/大小写/中文 UA 只有 raw socket 能做到。
+   * 调用方显式注入的 fetcher（单测桩）不受影响。
+   */
+  fetcher: typeof fetch = raccoonOfficialFetch,
 ): Promise<{ status: string; points: number } | undefined> {
   try {
     const response = await fetcher(`${product.apiBase}${RACCOON_OFFICE_PREFIX}/setting_info`, {
@@ -925,7 +956,12 @@ export async function fetchRaccoonDailyClaimState(
 export async function claimRaccoonDailyCheckin(
   product: RaccoonProduct,
   credential: RaccoonCredential,
-  fetcher: typeof fetch = fetch,
+  /**
+   * ⚠️ 默认走 **raw TLS**（`raccoonOfficialFetch`）而不是全局 `fetch`：
+   * 业务端点官方是 Electron 渲染层发的，头序/大小写/中文 UA 只有 raw socket 能做到。
+   * 调用方显式注入的 fetcher（单测桩）不受影响。
+   */
+  fetcher: typeof fetch = raccoonOfficialFetch,
 ): Promise<ClaimOutcome> {
   /**
    * ★★★ **v1.3.0 起「每日积分」改为手动领取**（2026-12-09 抓包实测）。

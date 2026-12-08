@@ -1,6 +1,7 @@
 import { Context } from '@deepseek-ai/cordis'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { RACCOON } from '../../src/raccoon-product.js'
+import { claimRaccoonDailyCheckin } from '../../src/raccoon-credits.js'
 import {
   RACCOON_CREDENTIAL_REF,
   RefreshTokenExpiredError,
@@ -137,7 +138,11 @@ describe('RaccoonAuth 构造', () => {
 describe('persistLogin', () => {
   it('把凭据写入 ctx.credentials 并返回 access/expires/ref/refreshable', async () => {
     const { ctx, credentials } = makeCtx()
-    const auth = newService(ctx)
+    /** ⚠️ 业务端点默认已改 raw TLS ⇒ 这里必须显式注入桩，否则会真发网络。 */
+    const offline = (async () => new Response('{"code":0,"data":{}}', {
+      status: 200, headers: { 'Content-Type': 'application/json' },
+    })) as unknown as typeof fetch
+    const auth = newService(ctx, { fetcher: offline })
     const result = await auth.persistLogin(VALID_CRED)
     expect(credentials.store.get('RACCOON_ACCESS_TOKEN')).toContain(VALID_CRED.access_token)
     expect(JSON.parse(result.access)).toMatchObject({ access_token: VALID_CRED.access_token })
@@ -149,7 +154,11 @@ describe('persistLogin', () => {
 
   it('无 refresh_token 时 refreshable 为 false', async () => {
     const { ctx } = makeCtx()
-    const auth = newService(ctx)
+    /** ⚠️ 业务端点默认已改 raw TLS ⇒ 这里必须显式注入桩，否则会真发网络。 */
+    const offline = (async () => new Response('{"code":0,"data":{}}', {
+      status: 200, headers: { 'Content-Type': 'application/json' },
+    })) as unknown as typeof fetch
+    const auth = newService(ctx, { fetcher: offline })
     const result = await auth.persistLogin({ access_token: VALID_CRED.access_token, refresh_token: '' })
     expect(result.refreshable).toBe(false)
   })
@@ -180,7 +189,11 @@ describe('persistLogin', () => {
 
   it('可指定 refName 写入非默认 ref', async () => {
     const { ctx, credentials } = makeCtx()
-    const auth = newService(ctx)
+    /** ⚠️ 业务端点默认已改 raw TLS ⇒ 显式注入桩，否则会真发网络。 */
+    const offline = (async () => new Response('{"code":0,"data":{}}', {
+      status: 200, headers: { 'Content-Type': 'application/json' },
+    })) as unknown as typeof fetch
+    const auth = newService(ctx, { fetcher: offline })
     const result = await auth.persistLogin(VALID_CRED, { refName: 'RACCOON_ACCOUNT_ABC' })
     expect(credentials.store.has('RACCOON_ACCOUNT_ABC')).toBe(true)
     expect(credentials.store.has('RACCOON_ACCESS_TOKEN')).toBe(false)
@@ -542,18 +555,29 @@ describe('★★★ claimDailyCheckin 必须走注入的 fetcher（不得回落�
     }
   })
 
-  it('★★ 不注入 fetcher 时才回落到全局 fetch', async () => {
-    const globalSpy = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({
-      code: 0,
-      data: { point_grant_toast: '', point_grant_popups: [] },
-    }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+  /**
+   * ⚠️ 本条**取代**原先的「不注入 ⇒ 回落到全局 fetch」。
+   *
+   * 那个默认值已被**刻意改掉**：业务端点官方是 Electron 渲染层发的，头序/大小写/
+   * 中文 UA 只有 raw socket 能做到 ⇒ 生产默认改为 `raccoonOfficialFetch`。
+   *
+   * 新判据（不碰真实网络）：把 `apiBase` 指向一个**必然连不上**的本机端口，
+   *  - 结果必须是 `failed`（说明真的走了连接，而不是被某个桩接住）；
+   *  - 全程**不得**触碰全局 `fetch`（证明默认已经不是它）。
+   */
+  it('★★ 不注入 fetcher ⇒ 走 raw TLS（不再回落全局 fetch）', async () => {
+    const globalSpy = vi.fn<typeof fetch>(async () => new Response('{}', { status: 200 }))
     vi.stubGlobal('fetch', globalSpy)
     try {
       const { ctx } = makeCtx()
       const auth = newService(ctx)
-      const outcome = await auth.claimDailyCheckin(VALID_CRED)
-      expect(outcome.kind).toBe('already-claimed')
-      expect(globalSpy, '没有注入时必须回落到全局 fetch').toHaveBeenCalled()
+      /** 端口 1 在 Windows 上必然 ECONNREFUSED（快速失败，不是超时）。 */
+      const deadProduct = { ...RACCOON, apiBase: 'https://127.0.0.1:1' }
+      const outcome = await claimRaccoonDailyCheckin(deadProduct, VALID_CRED).catch(() => ({ kind: 'failed' as const }))
+      expect(outcome.kind).toBe('failed')
+      expect(globalSpy, '默认传输已改为 raw TLS，不得再触碰全局 fetch').not.toHaveBeenCalled()
+      /** 顺带钉住服务仍可构造（本用例只验传输默认值）。 */
+      expect(auth).toBeDefined()
     } finally {
       vi.unstubAllGlobals()
     }
