@@ -78,14 +78,18 @@ describe('raccoonThinkingExtraBody', () => {
 })
 
 describe('raccoonReasoningInfo', () => {
-  it('**恰好两档**：关与开（不是 high/minimal/... 多档）', () => {
+  it('⚠️ **目录缺席时的兜底档位**：关闭 + 三档强度（弱 → 强）', () => {
+    /**
+     * ⚠️ 2026-12-09 抓包**推翻**了「恰好两档」那条旧结论：
+     * 真字段是顶层 `raccoon_thinking_level`（`off`/`level_1..5`），且档位集合
+     * **逐模型不同**（实测 10 个模型：5 档 4 个 / 4 档 1 个 / 3 档 5 个）。
+     * 这里测的是**拿不到目录时**的兜底（不声称能关以外的任何能力）。
+     *
+     * ⚠️ 顺序仍必须是**强度序（弱 → 强）**（Issue IKLIDV）：DSH 把它当展示顺序。
+     */
     const info = raccoonReasoningInfo()
-    expect(info.efforts).toHaveLength(2)
-    // ⚠️ **顺序 = 强度序（弱 → 强）**（Issue IKLIDV）：DSH 把该数组当**展示顺序**
-    //（`dsh-llm` 类型注释 `adapter-preferred display order`），客户端直接 `map`
-    // 不排序 ⇒ 把默认档 `on` 排在最前会让「开启」落在横向轴的最左。
-    // 权威是本仓库 `REASONING_EFFORT_RANK`（`off: 0` / `on: 5`）。
-    expect(info.efforts.map((e) => String(e.id))).toEqual([RACCOON_EFFORT_OFF, RACCOON_EFFORT_ON])
+    expect(info.efforts.map((e) => String(e.id)))
+      .toEqual([RACCOON_EFFORT_OFF, 'level_1', 'level_3', RACCOON_EFFORT_ON])
   })
 
   it('档位 id 不含 high（避免让用户以为能选强度）', () => {
@@ -93,19 +97,60 @@ describe('raccoonReasoningInfo', () => {
     expect(JSON.stringify(raccoonReasoningInfo())).not.toContain('"high"')
   })
 
-  it('展示名用「关闭 / 开启」（用户要求：如实表达只有开关一个维度）', () => {
+  it('展示名：关闭 + 官方英文等级名（Minimal/Medium/Max）', () => {
     const info = raccoonReasoningInfo()
     expect(info.efforts[0]?.name).toBe('关闭')
-    expect(info.efforts[1]?.name).toBe('开启')
-    // 与常量表一致
+    expect(info.efforts[1]?.name).toBe('Minimal')
     for (const e of info.efforts) {
       expect(e.name).toBe(RACCOON_EFFORT_NAMES[String(e.id)])
     }
   })
 
-  it('默认档是 on（实测服务端默认即开启）', () => {
+  /**
+   * ★ 有目录时**按模型**声明 —— 这是本次改造的核心。
+   * 用一个「可关 + 三档」的能力表，断言 efforts 与 defaultEffort 都来自它。
+   */
+  it('★ 有目录时按模型声明：可关 ⇒ 出现 off，且 default 取自 defaultLevel', () => {
+    const cap = {
+      managed: true,
+      supported: true,
+      canDisable: true,
+      levels: [
+        { value: 'level_1', label: 'Minimal' },
+        { value: 'level_3', label: 'Medium' },
+        { value: 'level_5', label: 'Max' },
+      ],
+      defaultLevel: 'off',
+    }
+    const info = raccoonReasoningInfo(cap)
+    expect(info.efforts.map((e) => String(e.id)))
+      .toEqual([RACCOON_EFFORT_OFF, 'level_1', 'level_3', 'level_5'])
+    // 标签用上游下发的 label，不是我们的兜底表
+    expect(info.efforts[2]?.name).toBe('Medium')
+    expect(String(info.defaultEffort)).toBe(RACCOON_EFFORT_OFF)
+  })
+
+  it('★ 有目录但 can_disable=false ⇒ **不出现 off**，default 是 level_1', () => {
+    const cap = {
+      managed: true,
+      supported: true,
+      canDisable: false,
+      levels: [
+        { value: 'level_1', label: 'Minimal' },
+        { value: 'level_5', label: 'Max' },
+      ],
+      defaultLevel: 'level_1',
+    }
+    const info = raccoonReasoningInfo(cap)
+    expect(info.efforts.map((e) => String(e.id))).toEqual(['level_1', 'level_5'])
+    expect(info.efforts.map((e) => String(e.id))).not.toContain(RACCOON_EFFORT_OFF)
+    expect(String(info.defaultEffort)).toBe('level_1')
+  })
+
+  it('兜底默认档是 level_1（目录缺席时不假设服务端默认）', () => {
     const info = raccoonReasoningInfo()
-    expect(String(info.defaultEffort)).toBe(RACCOON_EFFORT_ON)
+    expect(String(info.defaultEffort)).toBe(RACCOON_DEFAULT_EFFORT)
+    expect(RACCOON_DEFAULT_EFFORT).toBe('level_1')
   })
 
   /**
@@ -122,14 +167,14 @@ describe('raccoonReasoningInfo', () => {
    * 故改用**入参化的纯函数** `raccoonDefaultEffort` 直接构造那一格：
    * 只有真能构造出「首选档不在列表里」，这条断言才有判别力。
    */
-  it('⚠️ 兜底恒为「开启」而非「数组首项」——首项是 off 也不许取反', () => {
-    // 真实顺序下首项就是 `off`：若实现取首项，下面第一条会得到 `off` 而变红。
-    expect(raccoonDefaultEffort([RACCOON_EFFORT_OFF, RACCOON_EFFORT_ON], 'not-declared'))
+  it('⚠️ 首选档未被声明时取**已声明里最强的一档**，不许取反成 off', () => {
+    // 首项是 off：若实现取「首项」，下面第一条会得到 off 而变红。
+    expect(raccoonDefaultEffort([RACCOON_EFFORT_OFF, 'level_1', RACCOON_EFFORT_ON], 'not-declared'))
       .toBe(RACCOON_EFFORT_ON)
-    expect(raccoonDefaultEffort([RACCOON_EFFORT_OFF, RACCOON_EFFORT_ON], 'not-declared'))
+    expect(raccoonDefaultEffort([RACCOON_EFFORT_OFF, 'level_1', RACCOON_EFFORT_ON], 'not-declared'))
       .not.toBe(RACCOON_EFFORT_OFF)
-    // 空列表也必须给「开启」（不许崩、不许返回 undefined）。
-    expect(raccoonDefaultEffort([], 'whatever')).toBe(RACCOON_EFFORT_ON)
+    // 空列表也必须给一个合法值（不许崩、不许返回 undefined）。
+    expect(raccoonDefaultEffort([], 'whatever')).toBe(RACCOON_EFFORT_OFF)
     /**
      * ⚠️⚠️ **「首选档被采纳」必须用一个 ≠ 兜底值的首选档来验**（审计发现的假绿）。
      *
@@ -147,7 +192,7 @@ describe('raccoonReasoningInfo', () => {
       .toBe(RACCOON_DEFAULT_EFFORT)
     // 生产路径仍然自洽：默认档必须落在声明内（DSH 会拿它直接发请求）。
     const info = raccoonReasoningInfo()
-    expect(String(info.defaultEffort)).toBe(RACCOON_EFFORT_ON)
+    expect(String(info.defaultEffort)).toBe(RACCOON_DEFAULT_EFFORT)
     expect(info.efforts.map((e) => String(e.id))).toContain(String(info.defaultEffort))
   })
 
@@ -214,18 +259,25 @@ describe('raccoon 档位写入请求体（端到端）', () => {
     for await (const _ of stream) { /* 消费到底 */ }
   }
 
-  it('档位 off → 请求体带 extra_body.thinking.type = disabled', async () => {
+  it('★ 档位 off → 请求体**顶层** `raccoon_thinking_level: "off"`', async () => {
+    /**
+     * ⚠️⚠️ 旧断言是 `extra_body.thinking.type === 'disabled'` —— **那个写法从未生效**。
+     * 实测：把 `raccoon_thinking_level` 放进 `extra_body` 会被上游
+     * **HTTP 400 `param raccoon_thinking_level invalid`** 直接拒绝；
+     * 放**顶层**才生效（`reasoning_tokens`: 0 → 574 的实测阶梯）。
+     */
     const captured: { body?: Record<string, unknown> } = {}
     const adapter = makeAdapter(captured)
     await consume(adapter, RACCOON_EFFORT_OFF)
-    expect(captured.body?.extra_body).toEqual({ thinking: { type: 'disabled' } })
+    expect(captured.body?.raccoon_thinking_level).toBe('off')
+    expect(captured.body).not.toHaveProperty('extra_body')
   })
 
-  it('档位 on → 请求体带 extra_body.thinking.type = enabled', async () => {
+  it('档位 level_5 → 请求体顶层 `raccoon_thinking_level: "level_5"`', async () => {
     const captured: { body?: Record<string, unknown> } = {}
     const adapter = makeAdapter(captured)
     await consume(adapter, RACCOON_EFFORT_ON)
-    expect(captured.body?.extra_body).toEqual({ thinking: { type: 'enabled' } })
+    expect(captured.body?.raccoon_thinking_level).toBe(RACCOON_EFFORT_ON)
   })
 
   it('不传档位 → 请求体**没有** extra_body 字段（保持服务端默认）', async () => {
@@ -246,28 +298,58 @@ describe('raccoon 档位写入请求体（端到端）', () => {
     }
   })
 
-  it('⚠️ thinking 必须在 extra_body 内，不能在顶层（顶层被服务端忽略）', async () => {
+  it('⚠️ 档位**必须是顶层字段**，且不得以 extra_body/thinking 形态出现', async () => {
     const captured: { body?: Record<string, unknown> } = {}
     const adapter = makeAdapter(captured)
     await consume(adapter, RACCOON_EFFORT_OFF)
-    // 顶层不能有 thinking
+    expect(captured.body).toHaveProperty('raccoon_thinking_level')
+    // 旧形态必须彻底消失（那条腿从未生效）
+    expect(captured.body).not.toHaveProperty('extra_body')
     expect(captured.body).not.toHaveProperty('thinking')
-    // 必须在 extra_body 里
-    expect(captured.body?.extra_body).toHaveProperty('thinking')
+    expect(JSON.stringify(captured.body)).not.toContain('extra_body')
   })
 
-  it('声明与 wire 一致：resolveModel 的档位 id 能被 stream 消费', async () => {
+  it('★ 请求体带官方 `stream_options.include_usage`（否则拿不到 reasoning_tokens）', async () => {
+    const captured: { body?: Record<string, unknown> } = {}
+    const adapter = makeAdapter(captured)
+    await consume(adapter)
+    expect(captured.body?.stream_options).toEqual({ include_usage: true })
+  })
+
+  it('★ 官方**不发** temperature / stop / max_completion_tokens', async () => {
+    const captured: { body?: Record<string, unknown> } = {}
+    const adapter = makeAdapter(captured)
+    const stream = adapter.stream({
+      provider: 'raccoon',
+      model: 'sn-deepseek-v4-1-flash',
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+      temperature: 0.3,
+      stop: ['STOP'],
+      maxTokens: 1000,
+    } as never)
+    /* eslint-disable-next-line @typescript-eslint/no-unused-vars */
+    for await (const _ of stream) { /* 消费到底 */ }
+    expect(captured.body).not.toHaveProperty('temperature')
+    expect(captured.body).not.toHaveProperty('stop')
+    expect(captured.body).not.toHaveProperty('max_completion_tokens')
+    expect(captured.body).toHaveProperty('max_tokens')
+  })
+
+  it('声明与 wire 一致：声明的每个档位发出去的都是**官方合法值**', async () => {
     const captured: { body?: Record<string, unknown> } = {}
     const adapter = makeAdapter(captured)
     const resolved = await adapter.resolveModel('raccoon', 'sn-deepseek-v4-1-flash-1017')
     const ids = (resolved.reasoning?.efforts ?? []).map((e) => String(e.id))
     expect(ids.length).toBeGreaterThan(0)
-    // 用声明里的每个 id 各发一次，都应被接受（不抛错）
+    /** 官方取值域（逐字取自抓包）：off / level_1..level_5 */
+    const LEGAL = ['off', 'level_1', 'level_2', 'level_3', 'level_4', 'level_5']
     for (const id of ids) {
       const c: { body?: Record<string, unknown> } = {}
       const a = makeAdapter(c)
       await expect(consume(a, id)).resolves.toBeUndefined()
-      expect(c.body?.extra_body).toHaveProperty('thinking')
+      const wire = c.body?.raccoon_thinking_level
+      expect(LEGAL, `档位 ${id} 发出的 wire 值必须是官方合法值，实得 ${String(wire)}`)
+        .toContain(String(wire))
     }
   })
 

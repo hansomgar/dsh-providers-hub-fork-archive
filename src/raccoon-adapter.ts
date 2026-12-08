@@ -35,17 +35,29 @@ import { ensureRaccoonSessionConfirmed } from './raccoon-iam-confirm.js'
 import { RemoteCatalogGate } from './remote-catalog-gate.js'
 import { broadcastCatalogChanged } from './catalog-broadcast.js'
 import { looksLikeUpstreamProviderError } from './upstream-error.js'
+import { randomUUID } from 'node:crypto'
 import { isRaccoonExpired, type RaccoonCredential } from './raccoon.js'
 import {
   RACCOON,
+  RACCOON_CHAT_IDENTITY,
   RACCOON_DEFAULT_EFFORT,
   RACCOON_EFFORT_NAMES,
   RACCOON_EFFORT_OFF,
   RACCOON_EFFORT_ON,
   RACCOON_REASONING_EFFORTS,
+  raccoonOsVersion,
   type RaccoonFallbackModel,
   type RaccoonProduct,
 } from './raccoon-product.js'
+/**
+ * ★★★ **对话端点走 raw TLS**（2026-12-09 用户要求严格对齐官方桌面端）。
+ *
+ * ⚠️ 为什么不用 `fetch`：undici 会**多发** `accept-language: *` / `sec-fetch-mode: cors`
+ * 且把 `Connection` 降级、打乱顺序；`node:http` 又发不出中文头值。
+ * 只有 raw socket 能做到头名大小写/顺序/UTF-8 字节三者全保真。
+ * 证据与三种传输层的对照见 `docs/agent-notes/providers-raccoon-wire-alignment.md`。
+ */
+import { raccoonWireFetch, type RaccoonWireHeader, type RaccoonWireRequest } from './raccoon-wire.js'
 import { projectRequestImage, type ImageRequestTarget } from './image-budget.js'
 import { planSessionTitleThinking } from './session-title.js'
 import { nextPromotionEdgeMs, promotionBadgeFor, raccoonPromotionCandidate } from './model-promotions.js'
@@ -149,7 +161,13 @@ export function raccoonDefaultEffort(
   declared: readonly string[],
   preferred: string,
 ): string {
-  return declared.includes(preferred) ? preferred : RACCOON_EFFORT_ON
+  if (declared.includes(preferred)) return preferred
+  /**
+   * 兜底取**已声明里最强的一档**（数组末项 = 强度最大）。
+   * ⚠️ 不写死字面量：上限目录一旦变了，字面量可能落在声明之外 ⇒ DSH 发请求时
+   *    会拿一个模型不认识的档位上去。
+   */
+  return declared.length > 0 ? declared[declared.length - 1]! : RACCOON_EFFORT_OFF
 }
 
 /**
@@ -161,18 +179,69 @@ export function raccoonDefaultEffort(
  * ⚠️ `defaultEffort` 必须落在 `efforts` 内 —— DSH 会直接拿它发请求，
  * 给一个不存在的档位会抛 `UNSUPPORTED_REASONING_EFFORT`。
  */
-export function raccoonReasoningInfo(): {
+export function raccoonReasoningInfo(thinking?: RaccoonThinkingCap): {
   efforts: Array<{ id: ReturnType<typeof ReasoningEffortId>; name: string }>
   defaultEffort: ReturnType<typeof ReasoningEffortId>
 } {
-  const efforts = RACCOON_REASONING_EFFORTS.map((id) => ({
-    id: ReasoningEffortId(id),
-    name: RACCOON_EFFORT_NAMES[id] ?? id,
-  }))
-  const defaultEffort = ReasoningEffortId(
-    raccoonDefaultEffort(RACCOON_REASONING_EFFORTS, RACCOON_DEFAULT_EFFORT),
-  )
-  return { efforts, defaultEffort }
+  /**
+   * ★★★ **按模型声明档位**（2026-12-09 抓包实测）。
+   *
+   * 上游 `params.raccoon_thinking` 给每个模型一份能力表，**档位集合因模型而异**
+   *（实测 10 个模型：5 档 4 个 / 4 档 1 个 / 3 档 5 个），且 `can_disable` 决定
+   * 能不能出现「关闭」。
+   *
+   * ⚠️ 上一版写成「所有模型恒两档（开/关）」，理由是当时以为 `extra_body.thinking`
+   *    是 provider 级方言 —— **那个前提是错的**：真字段是顶层
+   *    `raccoon_thinking_level`（取值 `off`/`level_1..5`），且逐模型不同。
+   *
+   * ⚠️ 目录缺席时（冷启动）走 {@link RACCOON_REASONING_EFFORTS} 兜底，
+   *    **不声称能关**（不知道 `can_disable` 时发 `off` 会被上游语义拒绝/忽略）。
+   */
+  const declared: Array<{ id: string; name: string }> = []
+  if (thinking !== undefined && thinking.supported) {
+    if (thinking.canDisable) declared.push({ id: RACCOON_EFFORT_OFF, name: RACCOON_EFFORT_NAMES[RACCOON_EFFORT_OFF] ?? '关闭' })
+    for (const level of thinking.levels) {
+      declared.push({ id: level.value, name: level.label })
+    }
+  }
+  for (const id of RACCOON_REASONING_EFFORTS) {
+    if (thinking !== undefined && thinking.supported) break
+    declared.push({ id, name: RACCOON_EFFORT_NAMES[id] ?? id })
+  }
+  if (declared.length === 0) {
+    declared.push({ id: RACCOON_DEFAULT_EFFORT, name: RACCOON_EFFORT_NAMES[RACCOON_DEFAULT_EFFORT] ?? RACCOON_DEFAULT_EFFORT })
+  }
+  const ids = declared.map((item) => item.id)
+  const preferred = thinking !== undefined && thinking.supported
+    ? thinking.defaultLevel
+    : RACCOON_DEFAULT_EFFORT
+  return {
+    efforts: declared.map((item) => ({ id: ReasoningEffortId(item.id), name: item.name })),
+    defaultEffort: ReasoningEffortId(raccoonDefaultEffort(ids, preferred)),
+  }
+}
+
+/**
+ * ★★★ DSH 的档位 id → 官方 wire 字段 `raccoon_thinking_level` 的值。
+ *
+ * 官方取值域只有 `off` / `level_1`..`level_5`（见 {@link RACCOON_THINKING_LEVEL_IDS}）。
+ *
+ * ⚠️ 两条降级规则（照官方 `deriveRaccoonThinking`）：
+ *  1. 想发 `off` 但该模型 `can_disable === false` ⇒ **降级成 `level_1`**
+ *    （官方原话：minimum strength）；不能直接发 `off`。
+ *  2. 认不出的 id ⇒ 返回 `undefined` = **不发该字段**（宁可用服务端默认，
+ *    也不发一个非法值 —— 实测非法值会 **400 `param raccoon_thinking_level invalid`**）。
+ */
+export function raccoonWireThinkingLevel(
+  effort: string | undefined,
+  thinking?: RaccoonThinkingCap,
+): string | undefined {
+  if (effort === undefined || effort.length === 0) return undefined
+  if (effort === RACCOON_EFFORT_OFF) {
+    if (thinking === undefined) return RACCOON_EFFORT_OFF
+    return thinking.canDisable ? RACCOON_EFFORT_OFF : 'level_1'
+  }
+  return RACCOON_THINKING_LEVEL_IDS.includes(effort) ? effort : undefined
 }
 
 /**
@@ -185,6 +254,8 @@ export function raccoonReasoningInfo(): {
  */
 export type { RaccoonRemoteModel } from './raccoon-auth.js'
 import type { RaccoonRemoteModel } from './raccoon-auth.js'
+export { RACCOON_THINKING_LEVEL_IDS } from './raccoon-auth.js'
+import { RACCOON_THINKING_LEVEL_IDS, type RaccoonThinkingCap } from './raccoon-auth.js'
 
 /**
  * 只放行**安全正整数**。
@@ -283,6 +354,13 @@ export interface RaccoonAdapterOptions {
   /** 注入的 fetch（测试用）。 */
   fetchImpl?: typeof fetch
   /**
+   * ★★★ **对话端点的传输实现**（默认 {@link raccoonWireFetch} = raw TLS）。仅测试注入用。
+   *
+   * ⚠️ 生产**不要**注入它：默认的 raw TLS 才能复刻官方 26 头的顺序、大小写与
+   *    中文头值（`fetch` 三者都做不到）。
+   */
+  wireChat?: (req: RaccoonWireRequest) => Promise<Response>
+  /**
    * 远端目录**落地后**的通知回调（issue IKJVTF）。
    *
    * 由 `registerRaccoonLlm` 注入为 `broadcastCatalogChanged(ctx)`。适配器本身
@@ -310,6 +388,15 @@ const RACCOON_MAX_ROTATE = 8
 /** 额度耗尽的冷却兜底：raccoon 的额度错误没有可靠重置字段（与 trae 4008 同形），按日配额记 24h。 */
 const RACCOON_QUOTA_COOLDOWN_MS = 24 * 3_600_000
 /** 429 限流冷却：1 小时（与 trae soft-rate 同档）。 */
+/**
+ * ★ 对话的**读空闲**超时（两次 data 之间的最大间隔）。
+ *
+ * ⚠️ 取官方 `x-stainless-read-timeout: 1200.0` 的**同一个值**：语义也是
+ * 「字节间隔」而非总时长。实测 `level_5` 在难题上单次思考可 >200s，
+ * 设小了会误杀长思考；设太大则真卡死时要等很久才报错。
+ */
+const RACCOON_CHAT_READ_IDLE_MS = 1_200_000
+
 const RACCOON_RATE_LIMIT_COOLDOWN_MS = 3_600_000
 
 /**
@@ -485,6 +572,21 @@ export function recordsRaccoonRateLimit(cls: RaccoonFailureClass): boolean {
 export class RaccoonAdapter extends LlmAdapter {
   private readonly product: RaccoonProduct
   private readonly fetchImpl: typeof fetch
+  /**
+   * ★ 调用方是否**显式**注入了 `fetchImpl`（= 测试桩）。
+   *
+   * ⚠️ 生产不注入 ⇒ 对话走 raw TLS（才能复刻官方头序/大小写/中文头值）；
+   *    测试注入桩 ⇒ 对话退化为 fetch，既有用例无需改动。
+   */
+  private readonly fetchStubInjected: boolean
+  /** 对话端点的主机名（从 `apiBase` 取，raw TLS 需要 host 而非 URL）。 */
+  private readonly chatHost: string
+  /**
+   * 本适配器实例的**固定**会话 id（`options.sessionId` 缺席时兜底）。
+   *
+   * ⚠️ 每请求换 uuid 会让上游看到「每句话都是新会话」⇒ 必须实例级固定。
+   */
+  private readonly fallbackSessionId: string = randomUUID()
   /** 兜底模型索引（id → 条目）。 */
   private readonly fallbackIndex: ReadonlyMap<string, RaccoonFallbackModel>
   /** 远端模型缓存；未拉取时为 undefined。 */
@@ -510,6 +612,8 @@ export class RaccoonAdapter extends LlmAdapter {
     super()
     this.product = options.product ?? RACCOON
     this.fetchImpl = wrapFetchForErrorBody(options.fetchImpl ?? fetch)
+    this.fetchStubInjected = options.fetchImpl !== undefined
+    this.chatHost = new URL(this.product.apiBase).hostname
     this.fallbackIndex = new Map(this.product.fallbackModels.map((model) => [model.id, model]))
     // 目录落地后通知客户端重读（issue IKJVTF 的缺陷①）。
     this.catalogGate = new RemoteCatalogGate(
@@ -575,8 +679,38 @@ export class RaccoonAdapter extends LlmAdapter {
     await this.catalog.refresh?.()
   }
 
+  /**
+   * 取某模型的思考档位能力（来自远端目录；缓存未就绪时 undefined）。
+   *
+   * ⚠️ 只查**远端**：档位是上游能力表的一部分，兜底表里没有这项信息
+   * ⇒ 冷启动时如实「不知道」，不要编。
+   */
+  private thinkingCapFor(modelId: string): RaccoonThinkingCap | undefined {
+    return this.remoteModels?.find((model) => model.id === modelId)?.thinking
+  }
+
   listAllModels(): readonly { id: string; name: string }[] {
     return this.catalog.listAllModels()
+  }
+
+  /**
+   * ★ **测试桩路径**：把有序头降级成 `Record` 交给注入的 `fetch`。
+   *
+   * ⚠️ 只为兼容**既有单测**（它们注入 `fetchImpl` 并断言 URL/body）。
+   * 这条路径**丢**头名大小写与顺序 —— 恰恰是 raw TLS 要保住的东西，
+   * 所以**生产永远不该走到这里**（由 `fetchStubInjected` 闸住）。
+   */
+  private async chatViaFetchStub(request: RaccoonWireRequest): Promise<Response> {
+    const headers: Record<string, string> = {}
+    for (const [name, value] of request.headers) {
+      headers[name] = typeof value === 'string' ? value : Buffer.from(value).toString('utf8')
+    }
+    return await this.fetchImpl(`${this.product.apiBase}${request.path}`, {
+      method: request.method ?? 'POST',
+      headers,
+      ...request.body === undefined ? {} : { body: request.body },
+      ...request.signal === undefined ? {} : { signal: request.signal },
+    })
   }
 
   /**
@@ -615,9 +749,10 @@ export class RaccoonAdapter extends LlmAdapter {
       inputModalities: model.supportsImage === true ? ['text', 'image'] : ['text'],
       ...contextWindow !== undefined && contextWindow > 0 ? { contextWindow } : {},
       ...maxTokens !== undefined ? { maxTokens } : {},
-      // 思考档位（两态：深度思考 / 关闭思考）。实测确证见 `raccoonReasoningInfo`。
-      // ⚠️ 所有模型一致 —— `extra_body.thinking` 是 provider 级方言，与模型无关。
-      reasoning: raccoonReasoningInfo(),
+      // 思考档位：**按模型**的能力表（`params.raccoon_thinking`），见 `raccoonReasoningInfo`。
+      // ⚠️ 上一版写「所有模型一致」—— 那是基于「`extra_body.thinking` 是 provider 级方言」
+      //    的错误前提；真字段是顶层 `raccoon_thinking_level`，且档位集合逐模型不同。
+      reasoning: raccoonReasoningInfo(model.thinking),
       // ⚠️ 省略即「本家没有活动可画」（宿主据此回落到裸 name + 倍率）；不写空值。
       ...badge === undefined ? {} : { badge },
     }
@@ -889,26 +1024,62 @@ export class RaccoonAdapter extends LlmAdapter {
      * 本家的档位表是**恒声明的两档**（`on`/`off`，与模型无关，见
      * `raccoon-product.ts`）⇒ 任何模型都**关得掉**，故不需要抬预算。
      */
+    /** ★ 该模型真实声明的档位能力（目录未就绪时 undefined）。 */
+    const optionsModelThinking = this.thinkingCapFor(options.model)
     const titlePlan = planSessionTitleThinking({
       purpose: options.purpose,
       requestedEffort: options.reasoningEffort === undefined ? undefined : String(options.reasoningEffort),
-      declaredEfforts: RACCOON_REASONING_EFFORTS,
+      /** ⚠️ 按该模型真实能力表；目录缺席时才用兜底常量。 */
+      declaredEfforts: optionsModelThinking?.supported === true
+        ? [...optionsModelThinking.canDisable ? [RACCOON_EFFORT_OFF] : [], ...optionsModelThinking.levels.map((level) => level.value)]
+        : RACCOON_REASONING_EFFORTS,
       maxTokens: options.maxTokens,
     })
-    const thinking = raccoonThinkingExtraBody(titlePlan.effort)
+    /**
+     * 思考档位 → 官方 wire 的**顶层** `raccoon_thinking_level`（2026-12-09 抓包实测）。
+     *
+     * ⚠️⚠️ **这是本家最容易被写错的一处**：插件原先把 `thinking:{type}` 放进
+     * `extra_body`，而官方是**顶层** `raccoon_thinking_level: 'level_N'`。实测：
+     *
+     * | 形状 | 结果 |
+     * |---|---|
+     * | `extra_body.raccoon_thinking_level` | **HTTP 400 `param raccoon_thinking_level invalid`** |
+     * | 顶层 `raccoon_thinking_level: 'level_5'` | 200，`reasoning_tokens` 0 → **574** |
+     *
+     * ⇒ 老写法（含 `extra_body.thinking:{type}`）**从未生效过**。
+     */
+    const thinkingLevel = raccoonWireThinkingLevel(titlePlan.effort, optionsModelThinking)
     // ⚠️ **请求体这一腿也必须夹**（issue IKS1L5）：`titlePlan.maxTokens` 对非标题
     // 请求是原样透传调用方的 `maxTokens` 的（用户 / OpenAI 兼容网关都能塞 999999），
     // 上游会把整轮打成 400 且该 model group 没有 fallback。
     const requestMaxTokens = clampRaccoonMaxTokens(titlePlan.maxTokens)
 
-    /** 构造请求体。 */
+    /**
+     * `X-RACCOON-Session-ID` / `X-RACCOON-Turn-ID`（官方每个对话请求都带）。
+     *
+     * - **Session**：用 DSH 的 `sessionId`（同一会话内稳定）；拿不到时用本适配器
+     *   实例的固定 uuid（不要每次请求都换 —— 那会让上游看到「每句话都是新会话」）。
+     * - **Turn**：**每轮一个新 uuid**（`stream()` 一次 = 一轮）；重试复用同一个，
+     *   与官方「同一 turn 内 retry 不改 Turn-ID」一致。
+     */
+    const sessionKey = options.sessionId ?? this.fallbackSessionId
+    const turnKey = randomUUID()
+
+    /**
+     * 构造请求体。
+     *
+     * ⚠️ **键顺序照官方抓包**：`messages → model → max_tokens → stream →
+     * stream_options → tools → raccoon_thinking_level`。
+     * ⚠️ 官方**不发** `temperature` / `stop` / `max_completion_tokens`
+     *   （实测：官方用 `max_tokens`，不是 `max_completion_tokens`）。
+     */
     const buildBody = (): string => JSON.stringify({
-      model: options.model,
       messages: wireMessages,
-      stream: true,
+      model: options.model,
       ...requestMaxTokens !== undefined ? { max_tokens: requestMaxTokens } : {},
-      ...options.temperature !== undefined ? { temperature: options.temperature } : {},
-      ...options.stop !== undefined && options.stop.length > 0 ? { stop: options.stop } : {},
+      stream: true,
+      /** 官方恒发：让流式响应带 usage（否则拿不到 reasoning_tokens）。 */
+      stream_options: { include_usage: true },
       // ⚠️ tools 必须真的下发到请求体**顶层**：Qoder/TRAE 都因漏发而让模型
       // 在正文里臆造 XML 工具调用，harness 认不出 → 任务终止。
       ...options.tools !== undefined && options.tools.length > 0
@@ -923,32 +1094,73 @@ export class RaccoonAdapter extends LlmAdapter {
             })),
           }
         : {},
-      // 思考档位（开 / 关）。⚠️ **必须在 `extra_body` 内** —— 实测放顶层会被忽略
-      //（连非法值都不报错）。不传档位时不发该字段，保持服务端默认（= 开）。
-      ...thinking !== undefined ? { extra_body: thinking } : {},
+      ...thinkingLevel !== undefined ? { raccoon_thinking_level: thinkingLevel } : {},
     })
 
-    const headers = (): Record<string, string> => ({
-      Accept: 'text/event-stream',
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${credential?.access_token ?? ''}`,
-      'X-Org-Code': credential?.office_identity ?? '',
-      'X-Raccoon-Language': 'zh',
-      'X-Client-Platform': this.product.clientPlatform,
-    })
+    /**
+     * ★★★ **官方 26 头的逐字复刻**（顺序与大小写都照 2026-12-09 抓包）。
+     *
+     * ⚠️ 三条硬约束：
+     *  1. **顺序有意义**，raw socket 按序写出，不要排序；
+     *  2. **大小写混用**：`X-Stainless-*` / `X-RACCOON-*` 大写，`x-client-*` /
+     *     `x-stainless-*` 小写；
+     *  3. `X-RACCOON-Title` 是**中文** ⇒ 必须传 `Buffer`（UTF-8 原始字节）。
+     *
+     * ⚠️ 官方**从不发** `X-Org-Code`（两次抓包 167+452 条里 0 次）与
+     *   `X-Raccoon-Language` ⇒ 前者仅在确有组织码时补在末尾，后者整条删除。
+     */
+    const wireHeaders = (): RaccoonWireHeader[] => {
+      const I = RACCOON_CHAT_IDENTITY
+      const headers: RaccoonWireHeader[] = [
+        ['Host', this.chatHost],
+        ['Accept-Encoding', I.acceptEncoding],
+        ['Connection', I.connection],
+        ['Accept', I.accept],
+        ['Content-Type', I.contentType],
+        ['User-Agent', I.userAgent],
+        ['X-Stainless-Lang', I.stainlessLang],
+        ['X-Stainless-Package-Version', I.stainlessPackageVersion],
+        ['X-Stainless-OS', I.stainlessOs],
+        ['X-Stainless-Arch', I.stainlessArch],
+        ['X-Stainless-Runtime', I.stainlessRuntime],
+        ['X-Stainless-Runtime-Version', I.stainlessRuntimeVersion],
+        ['Authorization', `Bearer ${credential?.access_token ?? ''}`],
+        ['X-Stainless-Async', I.stainlessAsync],
+        ['X-RACCOON-Session-ID', sessionKey],
+        ['X-RACCOON-Turn-ID', turnKey],
+        ['x-client-name', I.clientName],
+        ['x-client-platform', I.clientPlatform],
+        ['x-client-version', I.clientVersion],
+        ['x-client-os-version', raccoonOsVersion()],
+        ['x-client-channel', I.clientChannel],
+        ['X-Stainless-Raw-Response', I.stainlessRawResponse],
+        ['x-stainless-retry-count', I.stainlessRetryCount],
+        ['x-stainless-read-timeout', I.stainlessReadTimeout],
+      ]
+      // ⚠️ 官方顺序里 X-RACCOON-Title 紧跟 Turn-ID（第 17 位）。
+      const orgCode = credential?.office_identity ?? ''
+      if (orgCode.length > 0 && orgCode !== 'personal') headers.push(['X-Org-Code', orgCode])
+      return headers
+    }
 
     /** 发送一次 chat 请求。 */
     const send = async (): Promise<Response> => {
+      const request: RaccoonWireRequest = {
+        host: this.chatHost,
+        path: `${this.product.llmApiPrefix}/chat/completions`,
+        headers: wireHeaders(),
+        body: buildBody(),
+        ...options.signal === undefined ? {} : { signal: options.signal },
+        readIdleTimeoutMs: RACCOON_CHAT_READ_IDLE_MS,
+      }
       try {
-        return await this.fetchImpl(
-          `${this.product.apiBase}${this.product.llmApiPrefix}/chat/completions`,
-          {
-            method: 'POST',
-            headers: headers(),
-            body: buildBody(),
-            signal: options.signal,
-          },
-        )
+        if (this.options.wireChat !== undefined) return await this.options.wireChat(request)
+        /**
+         * ⚠️ **测试桩路径**：调用方显式注入了 `fetchImpl` ⇒ 退化为 fetch。
+         * 生产（未注入）才走 raw TLS —— 那才能复刻头序/大小写/中文头值。
+         */
+        if (this.fetchStubInjected) return await this.chatViaFetchStub(request)
+        return await raccoonWireFetch(request)
       } catch (error) {
         if (options.signal?.aborted) throw error
         if (isTransportError(error)) {

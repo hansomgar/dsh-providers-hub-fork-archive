@@ -122,6 +122,105 @@ export interface RaccoonRemoteModel {
    * 挪到装配层算才能每条坏数据只播一条痕（与 Qoder 的 `promotionWarn` 同做法）。
    */
   promotion?: RaccoonPromotionInput
+  /**
+   * ★★★ **思考档位能力**（`params.raccoon_thinking` 归一后的形状）。
+   *
+   * ⚠️ 缺席 = 上游没声明（或声明畸形被丢弃）⇒ 适配器**不声明** reasoning，
+   * 界面上不出现档位选择器（而不是给一个假的「开/关」）。
+   */
+  thinking?: RaccoonThinkingCap
+}
+
+/**
+ * 一个模型声明的思考档位能力（逐字对齐官方 `normalizeRaccoonThinking` 的校验）。
+ *
+ * ⚠️ 官方那份校验有 6 条硬规则（全部照抄，见 {@link readRaccoonThinking}）；
+ * 任何一条不过就**整条丢弃** —— 宁可界面上没有档位，也不要画一个假选择器。
+ */
+export interface RaccoonThinkingCap {
+  /** 官方 `managed`：由服务端托管。 */
+  managed: boolean
+  /** 官方 `supported`。 */
+  supported: boolean
+  /** 官方 `can_disable`：能否出现「关闭」档。 */
+  canDisable: boolean
+  /** 可选档位（**强度升序**，**不含** `off`）。 */
+  levels: readonly { readonly value: string; readonly label: string }[]
+  /** 官方 `default_level`（`off` 或 `level_N`）。 */
+  defaultLevel: string
+}
+
+/** 官方合法档位 id（`raccoon_thinking_level` 的取值域，逐字照官方常量）。 */
+export const RACCOON_THINKING_LEVEL_IDS = Object.freeze([
+  'off', 'level_1', 'level_2', 'level_3', 'level_4', 'level_5',
+]) as readonly string[]
+
+/**
+ * 解析上游 `params.raccoon_thinking` → {@link RaccoonThinkingCap}。
+ *
+ * ## 六条校验（逐字照官方 `build/shared/client/raccoon-thinking.js`）
+ *
+ * 1. `managed` / `supported` / `can_disable` 必须**布尔**，`display_levels` 必须**数组**；
+ * 2. `managed === false` ⇒ 其余字段必须「全空」（`supported`/`can_disable` 假、
+ *    `levels` 空、且**不含** `default_level` 键）；
+ * 3. `managed && !supported` ⇒ `can_disable` 必须假、`levels` 空、`default_level === 'off'`；
+ * 4. 每个 level 的 `value` 必须在合法值域内、**不得是 `off`**、`label` 非空字符串；
+ * 5. level 的**下标必须严格递增**（乱序即丢弃）；`levels[0]` 必须是 `level_1`，
+ *    多于 1 项时末项必须是 `level_5`；
+ * 6. `default_level` 必须等于 `can_disable ? 'off' : 'level_1'`。
+ *
+ * ⚠️ 第 5、6 条是官方自己写死的形状约束 —— 照抄的原因：**上游一旦违反，
+ *    说明能力表本身是坏的**，此时画选择器只会误导用户。
+ */
+export function readRaccoonThinking(value: unknown): RaccoonThinkingCap | undefined {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const cap = value as Record<string, unknown>
+  const managed = 'managed' in cap ? cap.managed : true
+  if (typeof managed !== 'boolean') return undefined
+  if (typeof cap.supported !== 'boolean' || typeof cap.can_disable !== 'boolean') return undefined
+  if (!Array.isArray(cap.display_levels)) return undefined
+  const rawLevels = cap.display_levels
+
+  if (!managed) {
+    /** 规则 2 */
+    if (cap.supported || cap.can_disable || rawLevels.length > 0 || 'default_level' in cap) return undefined
+  } else if (!cap.supported) {
+    /** 规则 3 */
+    if (!cap.can_disable || rawLevels.length > 0 || cap.default_level !== 'off') return undefined
+  } else {
+    /** 规则 4 + 5 */
+    let previous = 0
+    for (const item of rawLevels) {
+      if (item === null || typeof item !== 'object') return undefined
+      const level = item as Record<string, unknown>
+      const v = level.value
+      const label = level.label
+      if (typeof v !== 'string' || typeof label !== 'string' || label.trim() === '') return undefined
+      if (v === 'off') return undefined
+      const index = RACCOON_THINKING_LEVEL_IDS.indexOf(v)
+      if (index < 0 || index <= previous) return undefined
+      previous = index
+    }
+    if (rawLevels.length === 0) return undefined
+    const first = (rawLevels[0] as Record<string, unknown>).value
+    const last = (rawLevels[rawLevels.length - 1] as Record<string, unknown>).value
+    if (first !== 'level_1') return undefined
+    if (rawLevels.length > 1 && last !== 'level_5') return undefined
+    /** 规则 6 */
+    const expected = cap.can_disable ? 'off' : 'level_1'
+    if (cap.default_level !== expected) return undefined
+  }
+
+  return {
+    managed,
+    supported: cap.supported,
+    canDisable: cap.can_disable,
+    levels: rawLevels.map((item) => {
+      const level = item as Record<string, unknown>
+      return { value: String(level.value), label: String(level.label) }
+    }),
+    defaultLevel: typeof cap.default_level === 'string' ? cap.default_level : 'off',
+  }
 }
 
 /** `RaccoonAuth` 的构造选项。 */
@@ -292,6 +391,23 @@ function normalizeRemoteModel(entry: Record<string, unknown>): RaccoonRemoteMode
     supportsImage: raccoonSupportsImage(id),
     // 计费活动的原料（未决候选），徽标在装配时刻现算 —— 见字段注释。
     promotion: readRaccoonPromotionInput(entry, status, billingStatus.unknown, base, effective, statusNote),
+    /**
+     * ★★★ **思考档位能力**（2026-12-09 抓包实测）。
+     *
+     * 上游 `params.raccoon_thinking` 的真实形状：
+     *
+     * ```json
+     * {"managed":true,"supported":true,"can_disable":true,
+     *  "display_levels":[{"value":"level_1","label":"Minimal"},
+     *                    {"value":"level_3","label":"Medium"},
+     *                    {"value":"level_5","label":"Max"}],
+     *  "default_level":"off"}
+     * ```
+     *
+     * ⚠️ **每个模型的档位集合不同**（实测 10 个模型里：5 档 4 个、4 档 1 个、3 档 5 个），
+     * 且 `can_disable` 决定能不能出现「关闭」档 ⇒ **不能再用一份全局常量**。
+     */
+    thinking: readRaccoonThinking(params.raccoon_thinking),
   }
 }
 

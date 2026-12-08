@@ -369,8 +369,8 @@ describe('codearts：标题请求发 enable_thinking=false', () => {
   })
 })
 
-describe('raccoon：标题请求发 extra_body.thinking=disabled', () => {
-  it('⚠️ 真实适配器：标题请求带 disabled（本家方言在 extra_body 内）', async () => {
+describe('raccoon：标题请求发顶层 raccoon_thinking_level=off', () => {
+  it('⚠️ 真实适配器：标题请求带顶层 raccoon_thinking_level=off', async () => {
     const { RaccoonAdapter } = await import('../../src/raccoon-adapter.js')
     const body = await captureVia(
       (fetchImpl) => new RaccoonAdapter({
@@ -387,8 +387,13 @@ describe('raccoon：标题请求发 extra_body.thinking=disabled', () => {
       'sn-deepseek-v4-1-flash',
       {},
     )
-    // ⚠️ 必须在 `extra_body` 内 —— 放顶层实测被忽略（连非法值都不报错）。
-    expect(body.extra_body).toEqual({ thinking: { type: 'disabled' } })
+    /**
+     * ⚠️⚠️ 旧断言写「必须在 `extra_body` 内」—— **那条结论已被 2026-12-09 抓包推翻**：
+     * 真字段是**顶层** `raccoon_thinking_level`；放 `extra_body` 里会被上游
+     * **HTTP 400 `param raccoon_thinking_level invalid`** 直接拒绝。
+     */
+    expect(body.raccoon_thinking_level).toBe('off')
+    expect(body).not.toHaveProperty('extra_body')
     expect(body.max_tokens).toBe(64)
   })
 })

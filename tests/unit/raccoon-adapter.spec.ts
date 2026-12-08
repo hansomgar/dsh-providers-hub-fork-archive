@@ -422,7 +422,7 @@ describe('stream', () => {
     expect(Array.isArray(seenBody.messages)).toBe(true)
   })
 
-  it('请求头带 Bearer 与 X-Org-Code', async () => {
+  it('★ 请求头带 Bearer，且**不发** X-Org-Code（官方 167+452 条抓包 0 次）', async () => {
     let seenHeaders: Record<string, string> = {}
     const fetcher = vi.fn(async (_url: string, init?: RequestInit) => {
       seenHeaders = (init?.headers ?? {}) as Record<string, string>
@@ -430,7 +430,11 @@ describe('stream', () => {
     })
     await collect(makeAdapter({ fetcher: fetcher as unknown as typeof fetch }), {})
     expect(seenHeaders.Authorization).toBe('Bearer tok')
-    expect(seenHeaders['X-Org-Code']).toBe('')
+    /**
+     * ⚠️ 旧断言要求「个人号也发空串 X-Org-Code」—— 2026-12-09 抓包（167 + 452 条）
+     * 里该头**出现 0 次** ⇒ 恒发空串本身就是第三方特征，已删除，这里反向钉住。
+     */
+    expect(seenHeaders['X-Org-Code']).toBeUndefined()
   })
 
   it('解析标准 OpenAI SSE（content 成块）', async () => {

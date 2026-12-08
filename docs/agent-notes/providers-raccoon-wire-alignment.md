@@ -1,0 +1,431 @@
+# Raccoon（商汤小浣熊）官方协议对齐方案
+
+> 状态：**方案已定，尚未实施**
+> 取证：官方桌面端 app **v1.3.0**（2026-12-09 第二次抓包，452 条）+ 首轮 **v1.2.9**（167 条）+ `app.asar` 解包 + `box-agent-acp.exe` PYZ 解压
+> 本文只记录方案与证据，不含实现代码。
+> ⚠️ 版本差异见**第 8 章**：v1.2.9 → v1.3.0 只改了 `x-client-version`，指纹其余部分不变。
+
+---
+
+## 0. 一句话结论
+
+上游**不是**「一个客户端」，而是**两套客户端形态并存**，插件必须**按端点分别对齐**：
+
+| 档案 | 发出者 | 覆盖端点 | 头数 |
+|---|---|---|---|
+| **A. Electron 渲染层** | `商汤小浣熊.exe` | `/api/web/auth/*`、`/api/web/points/*`、`/api/web/office/*`、`/api/iam/*`、`/api/web/desktop/*` | **19–20** |
+| **B. Python httpx 裸请求** | `box-agent-acp.exe` | `GET /api/web/llm/v2/model_catalog` | **5–6** |
+| **C. Python OpenAI SDK** | `box-agent-acp.exe` | `POST /api/web/llm/v2/chat/completions`、MCP | **26–28** |
+
+⇒ 用**一套头**打所有端点，本身就是「不像官方」的特征。
+
+---
+
+## 1. 档案 C：对话（chat/completions）—— 已定方案
+
+### 1.1 官方 26 头（HAR idx=132，逐条照抄，顺序有意义）
+
+```
+ 1. Host: xiaohuanxiong.com
+ 2. Accept-Encoding: gzip, deflate
+ 3. Connection: keep-alive
+ 4. Accept: application/json
+ 5. Content-Type: application/json
+ 6. User-Agent: AsyncOpenAI/Python 2.8.0
+ 7. X-Stainless-Lang: python
+ 8. X-Stainless-Package-Version: 2.8.0
+ 9. X-Stainless-OS: Windows
+10. X-Stainless-Arch: other:amd64
+11. X-Stainless-Runtime: CPython
+12. X-Stainless-Runtime-Version: 3.12.13
+13. Authorization: Bearer <JWT>
+14. X-Stainless-Async: async:asyncio
+15. X-RACCOON-Session-ID: <uuid>
+16. X-RACCOON-Turn-ID: <uuid>
+17. X-RACCOON-Title: <会话标题，中文>
+18. x-client-name: @raccoon/office-desktop
+19. x-client-platform: desktop-windows-x64
+20. x-client-version: v1.3.0
+21. x-client-os-version: 10.0.26100
+22. x-client-channel: official
+23. X-Stainless-Raw-Response: true
+24. x-stainless-retry-count: 0
+25. x-stainless-read-timeout: 1200.0
+26. Content-Length: <n>
+```
+
+⚠️ 大小写**混用**：`X-Stainless-*` / `X-RACCOON-*` 大写；`x-client-*` / `x-stainless-*` 小写。这是官方原样。
+
+### 1.2 官方 body（键顺序）
+
+```json
+{"messages":[...], "model":"sn-deepseek-v4-1-flash-1017",
+ "max_tokens":100000, "stream":true,
+ "stream_options":{"include_usage":true},
+ "tools":[...], "raccoon_thinking_level":"level_5"}
+```
+
+- `tools[]` = `{type:'function', function:{name, description, parameters}}`（**无** `strict`）
+- **没有** `temperature` / `top_p` / `stop` / `max_completion_tokens` / `reasoning_effort` / `tool_choice`
+- ⚠️ 用 **`max_tokens`**，不是 `max_completion_tokens`（早前从二进制推断为后者，已被抓包纠正）
+
+### 1.3 官方辅助调用（DSH 不涉及，不实现）
+
+| Call-Kind | stream | max_tokens | thinking | tools |
+|---|---|---|---|---|
+| `title_generate` | ✗ | 8000 | ✗ | 0 |
+| `utility` | ✗ | 8192 | ✗ | 0 |
+| `memory_experience` | ✗ | 8192 | ✗ | 0 |
+
+主对话**不带** `X-RACCOON-Call-Kind` ⇒ 插件永不发送。
+
+### 1.4 传输层：必须换成原始 TLS socket
+
+实测三种传输层的保真度：
+
+| 传输层 | 头名大小写 | 头顺序 | 多余头 | 中文头值 | 判定 |
+|---|---|---|---|---|---|
+| `fetch`（undici）| ⚠️ `Connection` 降级 | ❌ 乱序 | ❌ 多发 `accept-language: *`、`sec-fetch-mode: cors` | ✅（latin1 转码可行）| ❌ 不可用 |
+| `node:http` | ✅ 26/26 | ❌ Host 与 Content-Length 排到末尾 | ✅ 无 | ❌ 二次编码 / `ERR_INVALID_CHAR` | ❌ 不够 |
+| **原始 TLS socket** | ✅ **26/26** | ✅ **26/26** | ✅ **零** | ✅ 原始字节 | ✅ **100%** |
+
+真实上游验证（raw socket + 26 头 + DSH 风格 ID）：
+
+```
+Session-ID: dsh-session-<uuid>
+Turn-ID   : <uuid>
+Title     : 你好
+→ HTTP/1.1 200 OK
+  usage: {"completion_tokens":21, ..., "completion_tokens_details":{"reasoning_tokens":18}}
+  ✅ 完整收到 [DONE]   1965ms
+```
+
+### 1.5 三项取值决定
+
+| 项 | 决定 | 理由 |
+|---|---|---|
+| `X-RACCOON-Title` | 取 DSH 会话标题；**拿不到就整条不发** | DSH `GenerateOptions` 不暴露标题（已确认）⇒ 默认省缺，预留 `raccoonSessionTitle?()` 注入点 |
+| `X-RACCOON-Session-ID` | `options.sessionId` | adapter 已在用（`raccoon-adapter.ts` L821）|
+| `X-RACCOON-Turn-ID` | 每轮 `randomUUID()` | 实测上游接受任意 uuid |
+| `x-stainless-read-timeout` | 头 `1200.0`；本地 1200s **读空闲**（非总时长）| 官方语义是「两次字节间隔」；太小会误杀深度思考（实测 level_5 单次可 >200s）|
+
+### 1.6 要删掉的两个头
+
+| 头 | 证据 |
+|---|---|
+| `X-Org-Code` | 全 167 条抓包**出现 0 次**（个人号）；改为**仅组织号**发送（`office_identity` 非空且 ≠ `personal`）|
+| `X-Raccoon-Language` | 全 167 条**出现 0 次** ⇒ 整条删除 |
+
+### 1.7 新增模块设计
+
+`src/raccoon-wire.ts`：**返回标准 `Response`**，从而 adapter 现有 `response.body.getReader()` / 错误分类逻辑**零改动**。
+
+```ts
+export interface WireHeader { readonly name: string; readonly value: string | Buffer }
+
+export interface RaccoonWireRequest {
+  readonly host: string
+  readonly path: string
+  readonly headers: readonly WireHeader[]   // 有序；Host 第 1、Content-Length 由 wire 补在末位
+  readonly body: string
+  readonly signal?: AbortSignal
+  readonly readIdleTimeoutMs?: number       // 默认 1_200_000
+}
+
+export async function raccoonWireFetch(req: RaccoonWireRequest): Promise<Response>
+```
+
+内部：`tls.connect` → 写 head+body → 解析状态行/响应头 → chunked 增量解码 → `content-encoding: gzip|deflate` 解压 → 组装 `ReadableStream` → `new Response(stream, {status, headers})`。
+读空闲定时器每次 `data` 重置；`signal` 触发即销毁 socket。
+
+### 1.8 改动清单
+
+| 文件 | 内容 | 规模 |
+|---|---|---|
+| **`src/raccoon-wire.ts`（新）** | raw TLS + 有序头 + chunked + gzip + 读空闲 + Response 适配 | ~220 行 |
+| `src/raccoon-product.ts` | `RACCOON_WIRE_IDENTITY` 常量 + `raccoonWireOsVersion()` | ~40 行 |
+| `src/raccoon-adapter.ts` | `wireHeaders()`；改用 wire 发送；删 2 头；body 4 处 | ~90 行 |
+| `tests/unit/raccoon-wire.spec.ts`（新） | 传输层单测（chunked / gzip / 空闲超时 / abort）| ~12 条 |
+| `tests/unit/raccoon-wire-headers.spec.ts`（新） | 头/体夹具比对 | ~12 条 |
+
+### 1.9 变异验证清单（必须变红）
+
+头顺序改一位 / `X-Stainless-Arch` 改成 `x64` / 加回 `X-Org-Code`（个人号）/ 加回 `X-Raccoon-Language` / `raccoon_thinking_level` 放回 `extra_body` / 改用 `max_completion_tokens` / 读超时改成总时长。
+
+---
+
+## 2. 档案 A：业务端点（积分 / 用户 / 设置）
+
+### 2.1 官方 19 头（`GET /api/web/points/v1/balance`、`/auth/v1/user_info`、`/office/v3/*`）
+
+```
+Host
+Connection
+sec-ch-ua-platform: "Windows"
+sec-ch-ua: "Not-A.Brand";v="24", "Chromium";v="146"
+sec-ch-ua-mobile: ?0
+X-Client-Page: local-agent
+User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) 商汤小浣熊/1.3.0 Chrome/146.0.7680.72 Electron/41.0.1 Safari/537.36
+X-Client-Version: 1.3.0            ← ⚠️ 无 v 前缀
+X-Client-Name: raccoon-work
+Content-Type: application/json
+X-Client-Platform: desktop-windows
+Accept: */*                        ← ⚠️ 不是 application/json
+Origin: raccoon-desktop://shell
+Sec-Fetch-Site: cross-site
+Sec-Fetch-Mode: cors
+Sec-Fetch-Dest: empty
+Accept-Encoding: gzip, deflate, br, zstd   ← ⚠️ 比对话多 br/zstd
+Accept-Language: zh-CN
+Authorization: Bearer <JWT>
+```
+
+POST 时额外有 `Content-Length`。
+
+⚠️ `User-Agent` 与 `Origin` 含**中文字符**（`商汤小浣熊`）⇒ 同样只有 raw socket 能字节级发出。
+
+### 2.2 插件现状
+
+`src/raccoon.ts` 的 `raccoonHeaders()`：
+
+```
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer
+X-Org-Code: ''              ← 官方从不发
+X-Raccoon-Language: zh      ← 官方从不发
+X-Client-Platform (conditional)
+X-Client-Version (conditional)
+X-Client-Device-ID (conditional)
+```
+
+### 2.3 差距
+
+| # | 差异 | 动作 |
+|---|---|---|
+| 1 | `Accept` 应为 `*/*` | 改 |
+| 2 | `User-Agent` 应为 Electron UA（含中文）| 加 |
+| 3 | 缺 `X-Client-Name: raccoon-work` | 加 |
+| 4 | 缺 `X-Client-Page: local-agent` | 加 |
+| 5 | 缺 `sec-ch-ua` / `-platform` / `-mobile` | 加 |
+| 6 | 缺 `Origin: raccoon-desktop://shell` | 加 |
+| 7 | 缺 `Sec-Fetch-Site/Mode/Dest` | 加 |
+| 8 | 缺 `Accept-Language: zh-CN` | 加 |
+| 9 | `Accept-Encoding` 应为 `gzip, deflate, br, zstd` | 加 |
+| 10 | `X-Client-Version` 值应为 `1.3.0`（无 v）| 改 |
+| 11 | `X-Org-Code` 恒发 | 改条件发 |
+| 12 | `X-Raccoon-Language` 多发 | 删 |
+
+### 2.4 `POST /api/web/desktop/v1/login/points/grant`（积分领取/登录赠分）
+
+- 20 头，与上面同档案
+- ⚠️ **例外**：`X-Client-Version: v1.3.0`（**带 v**，与其它 Profile A 端点相反）
+- ⚠️ `X-Client-Platform` 该端点**必需**（插件注释已记录）
+- 响应：`{"biz_code":"OK","code":0,"data":{"granted":false,"popup":null}}`
+
+---
+
+## 3. 档案 B：模型目录
+
+### 3.1 官方 5 头（未登录时实测）
+
+```
+Host
+Accept: */*
+Accept-Encoding: (httpx 默认 gzip, deflate)
+Connection
+User-Agent: python-httpx/0.28.1     ← ⚠️ 不是 AsyncOpenAI
+```
+
+401 响应：`{"biz_code":"AUTH_ACCESS_TOKEN_MISSING","code":200001,"message":"authorization_empty_error","details":"authorization empty"}`
+
+⇒ 目录请求**不走 OpenAI SDK**，是 httpx 裸请求。带 token 时应再加 `Authorization`。
+
+### 3.2 插件现状
+
+`raccoon-auth.ts` L593-601：`fetch` + `Authorization` + `X-Raccoon-Language` + （`X-Client-Platform` 等）。
+
+### 3.3 差距
+
+| # | 差异 | 动作 |
+|---|---|---|
+| 1 | `User-Agent` 应为 `python-httpx/0.28.1` | 改 |
+| 2 | `Accept` 应为 `*/*` | 改 |
+| 3 | `X-Raccoon-Language` 多发 | 删 |
+| 4 | 头数应压到 5–6 条 | 改 |
+| 5 | `Content-Type` 官方这条 GET 没有 | 删 |
+
+⚠️ 该端点**每 20 分钟 × 每账号**调用一次，是**最高频**的业务请求 ⇒ 对齐收益最大。
+
+---
+
+## 4. 未取证（两次抓包后仍未拿到）
+
+| # | 项 | 说明 |
+|---|---|---|
+| 1 | **凭据续期 `refresh`** | 两次抓包都**没有** refresh（都是新登录，token 未过期）。插件当前用 `/api/web/auth/v1/refresh`；社区文档称桌面用 `/api/electron/auth/v1/refresh` ⇒ **仍未验证** |
+| 2 | **`login_with_authorization_code`** | 浏览器侧只走到「拿 `authorization_code`」；**桌面端用该 code 换 token 的请求未捕获** |
+| 3 | `X-RACCOON-Title` 无标题时的行为 | 未观察到「无标题」的样本 |
+
+已由 v1.3.0 抓包解决的两项：**每日积分领取端点**（§8.2）、**登录授权（浏览器侧）**（§8.5）。
+
+---
+
+## 5. 实施优先级建议
+
+| 优先级 | 端点 | 理由 |
+|---|---|---|
+| **P1** | 对话 `chat/completions` | 核心功能 + 已实测通过 |
+| **P2** | 模型目录 `model_catalog` | **最高频**（20min × 每账号），档案差异最大 |
+| **P3** | 积分查询 / 设置 / 用户信息（Profile A）| 面板打开时批量调用 |
+| **P4** | 积分账单 `points/v2/bills` | 可修「积分有效期未知」（§8.3）|
+| **P5** | 每日领取 `points/v2/daily-claim` | ⚠️ **被阿里云验证码阻断**（§8.4）|
+| **P6** | 续期 / 登录换 token | **仍未取证**，无法对齐 |
+
+---
+
+## 6. 风险登记
+
+| # | 风险 | 对策 |
+|---|---|---|
+| 1 | raw socket 不支持代理（raccoon 现在本来也没有代理支持，已 grep 确认）| 将来要加需自实现 CONNECT 隧道 |
+| 2 | 自写 chunked / gzip 有 bug | 单测覆盖分片边界、空 chunk、多 chunk、gzip |
+| 3 | `os.release()` 非 Windows 时格式不同 | 非 win32 回落到快照值并 warn |
+| 4 | Profile A 需要伪造 Chromium 头（`sec-ch-ua` / `Sec-Fetch-*`）| 官方确实发这些；但这是「冒充浏览器」，需确认是否接受 |
+| 5 | 版本类值写死后官方升级会「变旧」| 旧版本是正常状态；**一致性**比新鲜度重要（新版本号 + 旧 SDK 更可疑）|
+| 6 | 每日领取需阿里云验证码 | **不做自动化**；改为提示用户去官方客户端手动领取（§8.4）|
+
+---
+
+## 7. 附：诊断记录（踩过的坑）
+
+1. **`fetch`/undici 会多发头**：`accept-language: *`、`sec-fetch-mode: cors` —— 官方 LLM 请求**没有**这两个。
+2. **`node:http` 无法发中文头值**：latin1 串会被二次编码成 `C3A6...`，Buffer 值直接 `ERR_INVALID_CHAR`。
+3. **`X-RACCOON-Title: 你好` 是 UTF-8 字节**（`E4BDA0E5A5BD`）⇒ 只有 raw socket 能正确发出。
+4. **二进制 strings 搜不到 `X-Client`**：因为官方是**小写** `x-client-*`；搜索时须大小写都试。
+5. **`max_completion_tokens` 是误判**：二进制里两个字符串都有，实际 wire 用 `max_tokens`。
+6. **`X-Org-Code` 全抓包 0 次**：个人号不发；但 `raccoonHeaders()` 恒发空串。
+7. **HAR 里中文头显示成 `?????`**：HAR 导出把非 ASCII 头值丢了，需按「原始 UTF-8 字节」理解（`商汤小浣熊/1.3.0`）。
+
+---
+
+# 8. v1.3.0 二次抓包（2026-12-09，452 条）
+
+## 8.1 版本差异：**只有一处**
+
+主对话 26 头与 v1.2.9 **逐条一致**，唯一区别：
+
+```
+x-client-version: v1.3.0      （v1.2.9 → v1.3.0）
+```
+
+SDK `AsyncOpenAI/Python 2.8.0`、`X-Stainless-Runtime-Version: 3.12.13`、
+`X-Stainless-Arch: other:amd64`、`x-stainless-read-timeout: 1200.0` **全部不变**。
+
+⇒ **指纹快照只需改一个值**，其余照抄。
+
+## 8.2 新增端点（v1.3.0 首次出现）
+
+| 端点 | 用途 | 关键证据 |
+|---|---|---|
+| `POST /api/web/points/v2/daily-claim/prepare` | 领每日积分·第一步 | idx 301，body `{}`（2 字节）→ 返回 `claim_token` / `points:300` / `business_date` |
+| `POST /api/web/points/v2/daily-claim` | 领每日积分·第二步 | idx 304，body `{claim_token, captcha_param}` → `{status:"claimed", granted_points:300, expire_at}` |
+| `GET /api/web/points/v2/bills?paging.limit=20&type=all\|income\|expense` | 积分账单 | idx 323 / 349 / 382 |
+| `POST /api/web/auth/v1/authorization_code` | 浏览器端换授权码 | idx 191 |
+
+## 8.3 积分有效期终于有数据源
+
+`GET /api/web/points/v2/bills` 每条含：
+
+```json
+{"event_name":"每日积分发放","biz_type":"daily_grant","points":300,
+ "grant_at":"2026-12-09T00:00:00+08:00",
+ "expire_at":"2026-12-15T23:59:59+08:00",
+ "subtitle":"2026-12-09 01:38 · 有效期 7 天"}
+```
+
+⇒ 可把「到期未知」升级为**真实有效期**（呼应 `IKTLMX` 那条红线：不得反推日期）。
+
+## 8.4 ⚠️ 关键：每日 300 分改为「手动领取」，且**必须带阿里云验证码**
+
+官方公告原文（从 `office/v3/messages` 抓到）：
+
+> 「12 月 9 日起，每日积分调整为**手动领取**，额度及使用有效期不变。」
+
+### 两步流程
+
+```
+1. POST /points/v2/daily-claim/prepare   body: {}
+   → {"claim_token":"acdd…","business_date":"2026-12-09","points":300}
+
+2. POST /points/v2/daily-claim           body: {claim_token, captcha_param}
+   → {"status":"claimed","granted_points":300,"expire_at":"…","available_points":28588}
+```
+
+### ⚠️⚠️ 实测证明：`captcha_param` **是必需的，且服务端真校验**
+
+用户视角「没看到验证码」是**对的** —— 那是阿里云**无痕验证**（invisible captcha），
+没有滑块/点选交互。但服务端确实要求并校验该字段：
+
+| 请求体 | HTTP | 错误码 | message |
+|---|---|---|---|
+| `{claim_token}`（**缺** captcha_param）| 400 | `COMMON_REQUEST_BODY_INVALID` / 100000 | 「request body empty or json invalid」← **误导性错误** |
+| `{claim_token, captcha_param:"{}"}` | 400 | **`POINTS_DAILY_CLAIM_CAPTCHA_INVALID`** / 1000201 | **`captcha_invalid`** / 「验证失败，请重新验证」 |
+| `{claim_token, captcha_param:"{sceneId,certifyId,deviceToken,data}"}`（假值）| 400 | 同上 | 同上 |
+
+⇒ 字段缺失时报的是「body 非法」，容易误判成格式问题；**带上任何 captcha_param 就会暴露真实原因**。
+
+### HAR 时间线印证
+
+| 事实 | 证据 |
+|---|---|
+| claim 引用的 `certifyId=zhbiAk5gbw` 来自 **8 秒前**那次验证码会话 | idx 264 / 267（captcha-open / upload）|
+| 验证码流量在 claim **之后**继续出现（305/306/311）| 说明是**后台常驻**的无痕验证 SDK，不是提交时才弹 |
+| APP 全程持续调 `cloudauth-device-dualstack`（设备指纹）+ `captcha-open` | 47/51/56/57、162/163/174/175、261/264/265/267 等 |
+
+`captcha_param` 内部结构：`{sceneId:"1pkmy0x3", certifyId, deviceToken(1332B), data(2696B)}`。
+
+### 结论与建议
+
+| 项 | 结论 |
+|---|---|
+| 无人值守自动领取 | **不可行**（需绕过阿里云验证码 = 绕过风控，不做）|
+| 可以做的 | ① `prepare` 拿 `claim_token`（**无需**验证码）；② 读 `bills` 判断今天领没领；③ **提示用户去官方客户端点一下** |
+| 插件现状 | `claimRaccoonDailyCheckin` 调 `desktop/v1/login/points/grant`，该端点现在**恒返回** `{"granted":false}`（v1.3.0 抓包 idx 49/262）⇒ **已失效，应改为提示而非静默失败** |
+
+## 8.5 登录流程（浏览器侧已取证）
+
+```
+浏览器打开 https://xiaohuanxiong.com/authorize              idx 75
+  → 阿里云验证码（captcha-open / cloudauth aliyuncs）        idx 162–175
+  → POST /api/web/auth/v1/authorization_code                idx 191
+      请求头是**浏览器**的（Edge 148 UA / Origin: https://xiaohuanxiong.com / Cookie）
+      body: {"captcha_param":"<阿里云验证码 JSON 字符串>"}
+      resp: {"captcha_result":true,"authorization_code":"ac_…","expires_in":300}
+  → （桌面端用该 code 换 token：login_with_authorization_code —— **未捕获**）
+```
+
+⚠️ `authorization_code` 只有 **300 秒**有效期。
+⚠️ 该端点由**浏览器**发出，不是桌面端 —— 插件的本地登录页若模拟它，需要**浏览器 UA + Referer/Origin** 且**过验证码**。
+
+## 8.6 `X-Client-Page` 的全部取值
+
+| 值 | 次数 | 场景 |
+|---|---|---|
+| `local-agent` | 56 | 主界面（含主对话、积分查询、每日领取）|
+| `settings.resource` | 11 | 设置页·资源（**积分账单在这里拉**）|
+
+## 8.7 辅助调用新增 `raccoon_thinking_level: "off"`
+
+| 版本 | utility / memory_experience |
+|---|---|
+| v1.2.9 | **不带**该字段 |
+| v1.3.0 | **带** `"off"` |
+
+DSH 只发主对话 ⇒ 可忽略。
+
+## 8.8 主对话体结构不变
+
+`messages` 21 条（含 `role: assistant` 与 `role: tool`），`tools` 21 个，
+`function` 键仍是 `name, description, parameters`。
+⇒ 与 v1.2.9 一致；**DSH 的 messages 组织属应用层，不需强对齐**（强行压成「1 system + N user」会破坏工具调用）。
