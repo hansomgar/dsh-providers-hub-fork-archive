@@ -196,6 +196,7 @@ import {
   channelLabel,
   channelOrder,
   isCacheHitRateLow,
+  isCacheRateUnknown,
   entryTokenText,
   failureDetailSections,
   failureDetailText,
@@ -5472,7 +5473,22 @@ function TokenLedgerPanel({ rpcCall, onClose, chrome = 'modal' }) {
           className: 'dim-jh-ledgerEntryModel',
           title: ledgerEntryModelText(entry),
         }, ledgerEntryModelText(entry)),
-        React.createElement('td', { title: tokenSummaryTooltip(entry) }, entryTokenText(entry)),
+        /**
+         * ★ **命中率为 `-`（上游没上报）时，只给这一格变色**（用户 2026-12-08 要求）。
+         *
+         * 与整行的 `data-cache-low` 分工明确：
+         * - `data-cache-low`（挂在 `<tr>` 上）→ 命中率**算得出但 < 90%** ⇒ 整行橙
+         * - `data-cache-unknown`（挂在 `<td>` 上）→ 命中率**压根没有** ⇒ 只这一格橙
+         *
+         * ⚠️ 两者**互斥**：`isCacheHitRateLow` 要求命中率有值，
+         * `isCacheRateUnknown` 要求 `cacheReadTokens` 缺失 ⇒ 不可能同时为真。
+         * ⚠️ 失败行两属性都是 false（见 `isCacheRateUnknown` 的三条排除）——
+         * 失败行整行已经是错误红，不该再叠橙色。
+         */
+        React.createElement('td', {
+          title: tokenSummaryTooltip(entry),
+          'data-cache-unknown': isCacheRateUnknown(entry) ? 'true' : 'false',
+        }, entryTokenText(entry)),
         React.createElement('td', null, formatTtft(entry)),
         React.createElement('td', null, formatTps(entry)),
         React.createElement('td', null, formatDuration(entry.durationMs)),

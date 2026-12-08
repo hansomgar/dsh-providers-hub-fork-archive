@@ -162,6 +162,42 @@ export function isCacheHitRateLow(row) {
   return rate !== undefined && rate < CACHE_HIT_WARN_RATE
 }
 
+/**
+ * 该行是否「**上游没上报**缓存命中量」（tooltip 里显示 `-`）。
+ *
+ * ## 为什么单独一个判据（用户 2026-12-08 要求）
+ *
+ * > 「如果命中率为 -，则该行中的 TOKEN 列变色，也就是只有一列变色，
+ * >  不需要整行全部列都变色」
+ *
+ * 「**算得出但很低**」与「**压根没这个数**」是两件事，视觉上要分开：
+ *
+ * | 情形 | 染色范围 | 理由 |
+ * |---|---|---|
+ * | 有命中率且 < 90% | **整行** | 这行有明确问题，值得整行标记 |
+ * | 命中率 `-`（没上报）| **只有 TOKEN 列** | 不是「差」是「未知」；整行染色会把「未知」误读成「有问题」 |
+ *
+ * ## 三条排除（缺任一条都会误染）
+ *
+ * 1. **`usageReported !== true`**（失败行 / 中断行）⇒ 不染：那些行整行已经是
+ *    错误红，再叠一层橙只会更乱，且它们的 token 本来就是占位 0。
+ * 2. **`error !== undefined`** ⇒ 不染：既用了 usage 帧又最终失败的行同因。
+ * 3. **`NO_CACHE_RATE_PROVIDERS`** ⇒ 不染：豁免渠道整体不判缓存
+ *    （Trae 报 `0` 而非 `undefined`，本就到不了这里；这条是防将来新增的渠道）。
+ *
+ * ⚠️ 判据只认 `cacheReadTokens === undefined`，**不**用
+ * `cacheHitRateOf(row) === undefined` —— 后者在「输入 0 + 缓存 0」「prompt 为 0」
+ * 等边界上也返回 undefined，而那些行**有**缓存字段（属于「报了 0」而不是
+ * 「没上报」），染了就是误报。
+ */
+export function isCacheRateUnknown(row) {
+  if (!row || typeof row !== 'object') return false
+  if (row.usageReported !== true) return false
+  if (row.error !== undefined) return false
+  if (skipsCacheRate(row)) return false
+  return row.cacheReadTokens === undefined
+}
+
 /** 汇总格的悬浮详情：紧凑行保留总量，悬浮窗给出完整输入/输出拆分。 */
 export function tokenSummaryTooltip(row) {
   if (!row || typeof row !== 'object') return '暂无 Token 用量';

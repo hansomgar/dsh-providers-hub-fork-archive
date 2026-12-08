@@ -1774,6 +1774,13 @@ col.dim-jh-ledgerColAccount { width: 12.68%; }
    **只有这一条规则在 CSSOM 里根本不存在**（sheet.cssRules 里搜不到），
    而 style.textContent 里却明明有它 ⇒ 只能靠 CDP 查 CSSOM 才看得出。 */
 .dim-jh-ledgerTable tbody tr[data-cache-low="true"] td { color: var(--dsw-alias-state-warn-primary, #e37400); }
+/* ⚠️ **命中率为 - （上游没上报）时只染 TOKEN 这一格**（用户 2026-12-08 要求）。
+   与上面那条整行规则分工：算得出但很低 ⇒ 整行；压根没这个数 ⇒ 只这一格。
+   两条规则的选择器特异性相同 (0,2,3)，但它们**互斥**（见 isCacheRateUnknown 的
+   注释），永不同时命中，所以顺序不影响结果；放在这里只为就近阅读。
+   ⚠️ 不能把选择器写成 tr[data-cache-unknown]：属性挂在 td 上，不是 tr。
+   ⚠️ 本文件是单段模板字符串 —— 注释里**不许出现反引号**（会截断整张样式表）。 */
+.dim-jh-ledgerTable tbody tr td[data-cache-unknown="true"] { color: var(--dsw-alias-state-warn-primary, #e37400); }
 .dim-jh-ledgerTable tbody tr[data-error="true"] td { color: var(--dsw-alias-state-error-primary, #d93025); }
 .dim-jh-ledgerTable .dim-jh-ledgerError { cursor: help; font-weight: 600; }
 .dim-jh-ledgerTable .dim-jh-ledgerSuccess { color: var(--dsw-alias-state-success-primary, #25803c); }

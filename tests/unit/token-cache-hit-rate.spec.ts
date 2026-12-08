@@ -36,6 +36,7 @@ import {
   cacheHitRateOf,
   cacheHitRateText,
   isCacheHitRateLow,
+  isCacheRateUnknown,
   CACHE_HIT_WARN_RATE,
   NO_CACHE_RATE_PROVIDERS,
   tokenSummaryTooltip,
@@ -370,5 +371,148 @@ describe('★★★ 请求发起时刻（ts = startedAt）', () => {
     const src = readFileSync(resolve(here, '../../src/cline-adapter.ts'), 'utf8')
     const hits = src.match(/recordClineRequest\(\{[\s\S]{0,120}?ts:\s*meta\.startedAt/g) ?? []
     expect(hits.length, '两处 recordClineRequest 都要传发起时刻（成功 + 失败）').toBe(2)
+  })
+})
+
+/**
+ * ## ⚠️⚠️ 命中率为 `-` 时**只染 TOKEN 那一格**（用户 2026-12-08 要求）
+ *
+ * > 「如果命中率为 -，则该行中的 TOKEN 列变色，也就是只有一列变色，
+ * >  不需要整行全部列都变色」
+ *
+ * 与既有的整行染色分成两条腿：
+ *
+ * | 情形 | 判据 | 染色范围 |
+ * |---|---|---|
+ * | 命中率算得出但 < 90% | `isCacheHitRateLow` | **整行**（`tr[data-cache-low]`）|
+ * | 命中率压根没有（`-`）| `isCacheRateUnknown`（本次）| **只有 TOKEN 格**（`td[data-cache-unknown]`）|
+ *
+ * 两者**互斥**：前者要求命中率有值，后者要求 `cacheReadTokens` 缺失。
+ */
+describe('★★★ isCacheRateUnknown：命中率为 - 时只染 TOKEN 一格', () => {
+  /** 用户截图里那种行：上游没给缓存字段。 */
+  const UNREPORTED = Object.freeze({
+    provider: 'qwenworkintl',
+    model: 'kimi-k3.1',
+    usageReported: true,
+    inputTokens: 222_300,
+    outputTokens: 374,
+    durationMs: 30_950,
+  })
+
+  it('★★★ 上游没上报（cacheReadTokens 缺失）⇒ true', () => {
+    expect(isCacheRateUnknown(UNREPORTED)).toBe(true)
+  })
+
+  /**
+   * ⚠️⚠️ **这条是判据正确性的核心**：必须用 `cacheReadTokens === undefined`
+   * 而不是 `cacheHitRateOf(row) === undefined`。后者在「输入 0 + 缓存 0」这种
+   * 边界上也返回 undefined —— 但那行**有**缓存字段（属于「报了 0」），
+   * 不该按「没上报」处理。
+   */
+  it('★★★ 上报了 0 ⇒ false（那是「报了 0」，不是「没上报」）', () => {
+    expect(isCacheRateUnknown({ ...UNREPORTED, cacheReadTokens: 0 })).toBe(false)
+  })
+
+  it('★★★ 输入 0 + 缓存 0 ⇒ false（有字段；别被 prompt===0 的边界骗了）', () => {
+    const row = { ...UNREPORTED, inputTokens: 0, cacheReadTokens: 0 }
+    // 命中率算不出来（分母 0）
+    expect(cacheHitRateOf(row)).toBeUndefined()
+    // 但缓存字段是有的 ⇒ 不属于「没上报」
+    expect(isCacheRateUnknown(row)).toBe(false)
+  })
+
+  it('★★★ 失败行（usageReported !== true）⇒ false（整行已是错误红，不叠橙）', () => {
+    expect(isCacheRateUnknown({ ...UNREPORTED, usageReported: false })).toBe(false)
+    expect(isCacheRateUnknown({ ...UNREPORTED, usageReported: undefined })).toBe(false)
+  })
+
+  it('★★★ 带 error 的行 ⇒ false（哪怕收到过 usage）', () => {
+    expect(isCacheRateUnknown({ ...UNREPORTED, error: 'upstream 500' })).toBe(false)
+  })
+
+  it('★★★ 豁免渠道（trae）⇒ false', () => {
+    expect(isCacheRateUnknown({ ...UNREPORTED, provider: 'trae' })).toBe(false)
+  })
+
+  it('★★ 与 isCacheHitRateLow **互斥**（不可能同时为真）', () => {
+    const cases = [
+      UNREPORTED,
+      { ...UNREPORTED, cacheReadTokens: 0 },
+      { ...UNREPORTED, cacheReadTokens: 50, inputTokens: 950 },
+      { ...UNREPORTED, usageReported: false },
+      { ...UNREPORTED, error: 'x' },
+    ]
+    for (const row of cases) {
+      expect(
+        isCacheHitRateLow(row) && isCacheRateUnknown(row),
+        JSON.stringify(row),
+      ).toBe(false)
+    }
+  })
+
+  it('★ 空/垃圾入参 ⇒ false（不抛）', () => {
+    expect(isCacheRateUnknown(null)).toBe(false)
+    expect(isCacheRateUnknown(undefined)).toBe(false)
+    expect(isCacheRateUnknown('x')).toBe(false)
+  })
+})
+
+describe('★★★ 接线守卫：data-cache-unknown 只挂在 TOKEN 格', () => {
+  it('★★★ TOKEN 格必须挂 data-cache-unknown', () => {
+    expect(client).toMatch(
+      /'data-cache-unknown':\s*isCacheRateUnknown\(entry\)\s*\?\s*'true'\s*:\s*'false'/,
+    )
+  })
+
+  /**
+   * ⚠️ 属性必须挂在 `<td>` 上而不是 `<tr>` 上 —— 这条需求的全部意义
+   * 就是「只有一列变色」。挂到 tr 上会变成整行，等于需求没实现。
+   */
+  it('★★★ 属性挂在 <td> 上，不是 <tr> 上', () => {
+    /**
+     * ⚠️ 用「离它最近的 `createElement('X'` 是什么标签」来判，**不要**用
+     * `/createElement\('tr',\s*\{[^}]*$/` 这类正则 —— 属性前面隔着一段长注释，
+     * 注释里有 `}`，正则会被它打断（首版就红在这）。
+     */
+    const at = client.indexOf("'data-cache-unknown'")
+    expect(at).toBeGreaterThan(-1)
+
+    // 只出现一次（汇总卡片等别处不许再挂）
+    expect(client.match(/'data-cache-unknown'/g)?.length).toBe(1)
+
+    // 往回找最近的 createElement，标签必须是 td
+    const back = client.slice(0, at)
+    const lastCreate = back.lastIndexOf("createElement('")
+    expect(lastCreate).toBeGreaterThan(-1)
+    const tag = client.slice(lastCreate + "createElement('".length).split("'")[0]
+    expect(tag, '属性必须挂在 td 上；挂到 tr 上就变成整行变色，需求等于没做').toBe('td')
+
+    // 反证：整行属性 data-cache-low 的最近 createElement 必须是 tr
+    const lowAt = client.indexOf("'data-cache-low'")
+    expect(lowAt).toBeGreaterThan(-1)
+    const backLow = client.slice(0, lowAt)
+    const lastCreateLow = backLow.lastIndexOf("createElement('")
+    const lowTag = client.slice(lastCreateLow + "createElement('".length).split("'")[0]
+    expect(lowTag, '整行属性应挂在 tr 上（与本条的 td 区分开）').toBe('tr')
+  })
+
+  it('★★★ 样式必须命中 td[data-cache-unknown]', () => {
+    expect(styles).toMatch(/tr td\[data-cache-unknown="true"\]\s*\{\s*color:/)
+  })
+
+  it('★★★ 必须用主题 warn 变量（与整行同色，用户选 A）', () => {
+    const rule = styles.match(/td\[data-cache-unknown="true"\]\s*\{[^}]*\}/)
+    expect(rule).not.toBeNull()
+    expect(rule![0]).toContain('--dsw-alias-state-warn-primary')
+  })
+
+  /**
+   * ⚠️⚠️ **样式文件仍是单段模板字符串**：注释里出现反引号会截断整张表
+   * （本轮实施时我自己刚踩过一次）。
+   */
+  it('★★★ 样式文件反引号仍只有 2 个（模板串首尾）', () => {
+    const BT = String.fromCharCode(96)
+    expect(styles.split(BT).length - 1).toBe(2)
   })
 })
