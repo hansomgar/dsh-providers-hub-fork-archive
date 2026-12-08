@@ -429,3 +429,42 @@ DSH 只发主对话 ⇒ 可忽略。
 `messages` 21 条（含 `role: assistant` 与 `role: tool`），`tools` 21 个，
 `function` 键仍是 `name, description, parameters`。
 ⇒ 与 v1.2.9 一致；**DSH 的 messages 组织属应用层，不需强对齐**（强行压成「1 system + N user」会破坏工具调用）。
+
+---
+
+# 9. 实施记录（2026-12-09）
+
+## 9.1 已落地（两个提交）
+
+| 提交 | 内容 |
+|---|---|
+| `4c083592` | 对话端点：raw TLS 传输层 + 官方 26 头 + 顶层 `raccoon_thinking_level` + `stream_options` + 档位按模型声明 |
+| `d6b86981` | 模型目录（Profile B）+ 业务端点（Profile A）+ 每日积分改手动领取 |
+
+## 9.2 新增/改动文件
+
+| 文件 | 作用 |
+|---|---|
+| `src/raccoon-wire.ts`（新） | raw TLS HTTP/1.1：有序头、chunked 增量解码、gzip/deflate、读空闲超时、abort；返回标准 `Response` |
+| `src/raccoon-fingerprint.ts`（新） | 两份指纹快照 + `raccoonOsVersion()`；**无业务依赖**（避开 ESM 循环） |
+| `src/raccoon-adapter.ts` | 26 头组装、body 改造、`raccoonWireThinkingLevel()`、`raccoonReasoningInfo(thinking)` |
+| `src/raccoon-auth.ts` | `readRaccoonThinking()`（六条校验）、目录改 Profile B |
+| `src/raccoon.ts` | `raccoonHeaders()` 改 Profile A 19 头（中文 UA 走 latin1 承载） |
+| `src/raccoon-credits.ts` | `fetchRaccoonDailyClaimState()` + 签到前置判据（改手动领取） |
+
+## 9.3 验证
+
+- 全量 `16891 passed / 0 failed / 26 skipped`（基线 16809 ⇒ +82 为新守卫）
+- 真机：对话 200 + `reasoning_tokens`；目录 200；积分/设置/账单 200
+- **变异 7/7 有牙**（Accept、Arch、对话 UA、两个「官方从不发」的头、规则3 方向、业务 UA）
+- 新守卫抓出实现真 bug：`readRaccoonThinking` 规则3 的 `can_disable` 判断方向写反
+
+## 9.4 仍未做（如实登记）
+
+| # | 项 | 说明 |
+|---|---|---|
+| 1 | **积分有效期（P4）** | `GET /points/v2/bills` 的 `expire_at` / `subtitle`（「有效期 7 天」）尚未接入展示层。⚠️ 落地时必须遵守红线：**不得反推日期**，只显示上游真值 |
+| 2 | **业务端点的传输层** | Profile A 走的是 `fetch` + latin1 承载（不是 raw TLS）⇒ 仍会带 undici 自发的 `Connection` 小写与头序差异（对话端点已用 raw TLS 彻底解决）。若要 100% 逐字节，需把业务端点也迁到 wire |
+| 3 | **续期 `refresh` 端点** | 两次抓包都没捕获（都是新登录，token 未过期）⇒ `/api/web/auth/v1/refresh` 仍未验证 |
+| 4 | **`login_with_authorization_code`** | 只抓到浏览器拿 `authorization_code` 那一步，桌面端换 token 那一步未捕获 |
+| 5 | **自动领取积分** | 需阿里云无痕验证码 ⇒ 不做（绕过验证码 = 绕过风控）。若将来要做，正确形态是像登录页那样用官方 `AliyunCaptcha.js` 渲染一个领取页（复用既有 `aliyunCaptcha.sceneId`），而非服务端破解 |
