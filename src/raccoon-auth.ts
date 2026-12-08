@@ -443,6 +443,21 @@ export class RaccoonAuth extends Service {
   }
 
   /**
+   * ★★ **尚未对齐官方的两条腿**（续期 / 登录授权换码）专用的传输。
+   *
+   * ⚠️ 刻意用**全局 `fetch`**（= 改用 wire 之前的旧行为），原因见
+   * `refreshRaccoonCredential` / `exchangeRaccoonAuthorizationCode` 的文档：
+   * 这两条的真实官方报文**两次抓包都没拿到**，此时切到 raw TLS 只会发出
+   * 一个连 `User-Agent` 都没有的裸请求，比旧行为更不真实。
+   *
+   * ⚠️ **待办**：补抓（续期 + 完整登录授权）后再把这两条一起对齐，
+   *    届时删掉本 getter。
+   */
+  private get legacyFetchImpl(): typeof fetch {
+    return this.options.fetcher ?? fetch
+  }
+
+  /**
    * 启动登录（微信扫码 + 短信双路径）。
    *
    * 起本地服务器承载弹窗页，**立即返回 `loginUrl`** —— 与其余 provider 的
@@ -547,7 +562,7 @@ export class RaccoonAuth extends Service {
       throw new RefreshTokenExpiredError('凭据缺少 refresh_token，请重新登录')
     }
     try {
-      const next = await refreshRaccoonCredential(this.product, credential, this.fetchImpl)
+      const next = await refreshRaccoonCredential(this.product, credential, this.legacyFetchImpl)
       await this.ctx.credentials.set(credentialRef(this.credentialRefName), JSON.stringify(next))
       this.lastRefreshError = undefined
     } catch (error) {
@@ -591,7 +606,7 @@ export class RaccoonAuth extends Service {
       throw new RefreshTokenExpiredError('凭据缺少 refresh_token，请重新登录')
     }
     try {
-      const next = await refreshRaccoonCredential(this.product, credential, this.fetchImpl)
+      const next = await refreshRaccoonCredential(this.product, credential, this.legacyFetchImpl)
       await this.ctx.credentials.set(ref, JSON.stringify(next))
       await syncAccountExpiry({
         pool,

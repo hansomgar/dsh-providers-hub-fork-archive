@@ -523,3 +523,58 @@ body 常与响应头**同一个 TCP 段**到达 ⇒ `received >= content-length`
 - 全量 `16898 passed / 0 failed / 26 skipped`
 - 真机：对话 200 + reasoning、目录 200、积分（含到期）/设置/用户信息 200
 - 变异：首轮 7/7、次轮 3/3 全红
+
+
+---
+
+# 11. 决定记录：续期 / 登录授权**暂不对齐**（2026-12-09）
+
+## 11.1 决定
+
+用户明确：「续期跟登录授权先暂时用之前的，记录一下，后面再（补）抓包对齐。」
+
+⇒ 这两条**保留旧实现**（全局 `fetch`），**不**随业务端点一起切到 raw TLS。
+
+## 11.2 为什么必须**显式**退回（而不是「什么都不做」）
+
+业务端点的默认传输已改成 `raccoonOfficialFetch`（raw TLS）。而这两条走的是
+`postJson()`，它**只带 `Content-Type` 一个头**：
+
+```ts
+headers: { 'Content-Type': 'application/json', ...headers }
+```
+
+⇒ 若不显式退回，它们会经 wire 发出一个**连 `User-Agent` / `Accept` 都没有**的
+裸请求 —— 比改用 wire **之前**（全局 `fetch` 至少自带默认 UA/Accept）**更裸**、
+更不像官方客户端。所以「保持旧行为」必须写成**显式**的传输选择。
+
+## 11.3 落地形态
+
+| 位置 | 形态 |
+|---|---|
+| `raccoon-oauth.ts` | `refreshRaccoonCredential` / `exchangeRaccoonAuthorizationCode` 的默认 fetcher **改回** `fetch`，函数文档写明「未对齐官方」+ 待办 |
+| `raccoon-auth.ts` | 新增 `private get legacyFetchImpl()` = `options.fetcher ?? fetch`；**两个**续期调用点改用它 |
+
+## 11.4 反向守卫（防止「顺手统一」）
+
+| 用例 | 变异验证 |
+|---|---|
+| `raccoon-protocol-alignment.spec.ts`：续期默认仍走全局 fetch | 改成 `raccoonOfficialFetch` ⇒ **红** |
+| `raccoon-protocol-alignment.spec.ts`：登录授权换码默认仍走全局 fetch | — |
+| `raccoon-auth.spec.ts`：续期调用点走 legacy 传输 | 改回 `fetchImpl` ⇒ **红**；`legacyFetchImpl` 返回 raw TLS ⇒ **红** |
+
+⚠️ 这些守卫是**反向**的：它们锁的是「**尚未**对齐」。将来补抓到真实报文要改实现时，
+**必须先改这些用例**（用真实头集重写），而不是直接改实现 —— 那正是设计意图。
+
+## 11.5 待办（补抓清单）
+
+| # | 要抓什么 | 触发方式 |
+|---|---|---|
+| 1 | `refresh` 真实请求 | 让 `access_token` **自然过期**（约 2 小时）后再操作一次，让客户端自己续期 |
+| 2 | `login_with_authorization_code` 真实请求 | 走**完整**登录授权：浏览器侧拿到 `authorization_code` 后，**桌面端**用它换 token 的那一步必须在抓包里 |
+
+拿到后要做的事：
+1. 按真实头集把这两条对齐（大概率分别属于 Profile B/C 之外的第三套形态）；
+2. 改掉上面 4 条反向守卫；
+3. 删掉 `legacyFetchImpl` getter；
+4. 若续期真的走 `/api/electron/auth/v1/refresh`（社区说法），同时修正路径。

@@ -447,11 +447,25 @@ function credentialFromEnvelope(envelope: RaccoonEnvelope): RaccoonCredential {
  *
  * 本插件**当前不走这条路**（收不到自定义协议回调），保留它是为了让
  * 「官方链路」有可单测的落点，并在将来支持自定义协议时可直接复用。
+ *
+ * ## ⚠️⚠️ **本函数尚未对齐官方真实报文**（2026-12-09 用户决定：先保持现状）
+ *
+ * 两次抓包（v1.2.9 / v1.3.0）都**只抓到了浏览器侧的
+ * `POST /api/web/auth/v1/authorization_code`（拿 `authorization_code`）**，
+ * 桌面端拿这个 code 去换 token 的那一步**没有出现在 HAR 里** ⇒ 官方这一步
+ * 用什么头、什么 body 形状**全部未知**。
+ *
+ * 因此这里**刻意保留旧实现**（全局 `fetch` + 仅 `Content-Type`），
+ * **不要**为了「统一」把它切到 `raccoonOfficialFetch` —— 那样只会发出
+ * 一个连 `User-Agent` 都没有的裸请求，比旧行为更不真实。
+ *
+ * 待办：补抓一次**完整登录授权**（含桌面端换 token 那一步）后再对齐。
  */
 export async function exchangeRaccoonAuthorizationCode(
   product: RaccoonProduct,
   authorizationCode: string,
-  fetcher: typeof fetch = raccoonOfficialFetch,
+  /** ⚠️ 默认仍是全局 `fetch`（未对齐官方，见上方说明）。 */
+  fetcher: typeof fetch = fetch,
 ): Promise<RaccoonCredential> {
   const { envelope } = await postJson(
     `${product.apiBase}${product.authApiPrefix}/login_with_authorization_code`,
@@ -475,11 +489,25 @@ export async function exchangeRaccoonAuthorizationCode(
  * 此时必须**保留旧值** —— 否则续期一次就把账号变成不可续期。
  * ⚠️ 服务端不返回的附加字段（昵称、身份、设备号）也要保留。
  * ⚠️ 401 表示 refresh_token 已失效，**抛「请重新登录」且不重试**。
+ *
+ * ## ⚠️⚠️ **本函数尚未对齐官方真实报文**（2026-12-09 用户决定：先保持现状）
+ *
+ * 两次抓包（v1.2.9 / v1.3.0）都**没有捕获到续期请求** —— 那两次都是新登录、
+ * token 未过期，所以 `/api/web/auth/v1/refresh` 这一步的真实头集
+ * **一次都没见过**（社区文档称桌面端用 `/api/electron/auth/v1/refresh`，未验证）。
+ *
+ * 因此这里**刻意保留旧实现**（全局 `fetch`）。⚠️ **不要**把它切到
+ * `raccoonOfficialFetch`：`postJson` 只带 `Content-Type` 一个头，
+ * 走 wire 会发出一个连 `User-Agent` / `Accept` 都没有的裸请求，
+ * 比旧行为更不像官方客户端。
+ *
+ * 待办：让 token 自然过期触发一次续期并抓包，之后再对齐。
  */
 export async function refreshRaccoonCredential(
   product: RaccoonProduct,
   credential: RaccoonCredential,
-  fetcher: typeof fetch = raccoonOfficialFetch,
+  /** ⚠️ 默认仍是全局 `fetch`（未对齐官方，见上方说明）。 */
+  fetcher: typeof fetch = fetch,
 ): Promise<RaccoonCredential> {
   const { envelope, status } = await postJson(
     `${product.apiBase}${product.authApiPrefix}/refresh`,

@@ -14,6 +14,7 @@ import { raccoonWireThinkingLevel } from '../../src/raccoon-adapter.js'
 import { RACCOON_BROWSER_IDENTITY, RACCOON_CHAT_IDENTITY } from '../../src/raccoon-fingerprint.js'
 import { raccoonHeaders } from '../../src/raccoon.js'
 import { claimRaccoonDailyCheckin } from '../../src/raccoon-credits.js'
+import { exchangeRaccoonAuthorizationCode, refreshRaccoonCredential } from '../../src/raccoon-oauth.js'
 import { RACCOON } from '../../src/raccoon-product.js'
 import type { RaccoonCredential } from '../../src/raccoon.js'
 
@@ -221,5 +222,47 @@ describe('每日积分：v1.3.0 起改为手动领取', () => {
     }])
     const outcome = await claimRaccoonDailyCheckin(RACCOON, CRED, fetcher)
     expect(outcome.kind).not.toBe('inactive')
+  })
+})
+
+describe('⚠️ 尚未对齐官方的两条腿：刻意保留旧传输', () => {
+  /**
+   * 这两条（续期 / 登录授权换码）的官方真实报文**两次抓包都没拿到**
+   * （都是新登录、token 未过期；浏览器只到 `authorization_code` 那一步）。
+   *
+   * ⇒ 2026-12-09 决定**先保持旧实现**（全局 `fetch`）。
+   *
+   * ⚠️ 这里的守卫是**反向**的：如果有人为了「统一」把它们也切到
+   * `raccoonOfficialFetch`（raw TLS），全局 `fetch` 就不会被调用 ⇒ 立刻变红。
+   * 那时应当**先补抓**、拿到真实头集再改这两个用例，而不是直接改实现。
+   */
+  it('★ 续期默认仍走全局 fetch（未对齐，不得被统一到 raw TLS）', async () => {
+    const spy = vi.fn<typeof fetch>(async () => new Response(
+      JSON.stringify({ code: 0, data: { access_token: 'new-at', refresh_token: 'new-rt' } }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    ))
+    vi.stubGlobal('fetch', spy)
+    try {
+      const next = await refreshRaccoonCredential(RACCOON, CRED)
+      expect(next.access_token).toBe('new-at')
+      expect(spy, '续期尚未对齐官方 ⇒ 必须仍用全局 fetch').toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('★ 登录授权换码默认仍走全局 fetch（未对齐，不得被统一到 raw TLS）', async () => {
+    const spy = vi.fn<typeof fetch>(async () => new Response(
+      JSON.stringify({ code: 0, data: { access_token: 'ac-at', refresh_token: 'ac-rt' } }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    ))
+    vi.stubGlobal('fetch', spy)
+    try {
+      const next = await exchangeRaccoonAuthorizationCode(RACCOON, 'ac_code_123')
+      expect(next.access_token).toBe('ac-at')
+      expect(spy, '登录授权换码尚未对齐官方 ⇒ 必须仍用全局 fetch').toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })

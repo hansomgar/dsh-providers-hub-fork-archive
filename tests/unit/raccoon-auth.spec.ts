@@ -225,6 +225,33 @@ describe('refresh / refreshAccountCredential', () => {
     expect(saved.refresh_token).toBe('r2')
   })
 
+  /**
+   * ★★ **续期刻意不走 raw TLS**（2026-12-09 决定：未对齐官方，先保持旧行为）。
+   *
+   * 官方续期请求**两次抓包都没捕获**（都是新登录、token 未过期）⇒ 真实头集未知。
+   * 业务端点已切 `raccoonOfficialFetch`，但续期必须留在旧的全局 `fetch`
+   * —— 否则 `postJson` 只带 `Content-Type`，走 wire 会发出连 `User-Agent`
+   * 都没有的裸请求。
+   *
+   * ⚠️ 反向守卫：谁把 `legacyFetchImpl` 改回 `fetchImpl`，全局 `fetch` 就
+   * 不会被调用 ⇒ 立刻变红。要改先补抓。
+   */
+  it('★ 续期走旧的全局 fetch（不随业务端点一起切 raw TLS）', async () => {
+    const { ctx, credentials } = makeCtx()
+    const spy = vi.fn<typeof fetch>(async () => jsonResponse({
+      code: 0, data: { access_token: VALID_CRED.access_token, refresh_token: 'r2' },
+    }))
+    vi.stubGlobal('fetch', spy)
+    try {
+      credentials.store.set('RACCOON_ACCESS_TOKEN', JSON.stringify(VALID_CRED))
+      const auth = newService(ctx)
+      await auth.refresh()
+      expect(spy, '续期尚未对齐官方 ⇒ 必须仍走全局 fetch').toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('refreshAccountCredential 只读写指定 ref（不碰默认 ref）', async () => {
     const { ctx, credentials } = makeCtx()
     const newExp = Math.floor(Date.now() / 1000) + 7200
