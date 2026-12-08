@@ -468,3 +468,58 @@ DSH 只发主对话 ⇒ 可忽略。
 | 3 | **续期 `refresh` 端点** | 两次抓包都没捕获（都是新登录，token 未过期）⇒ `/api/web/auth/v1/refresh` 仍未验证 |
 | 4 | **`login_with_authorization_code`** | 只抓到浏览器拿 `authorization_code` 那一步，桌面端换 token 那一步未捕获 |
 | 5 | **自动领取积分** | 需阿里云无痕验证码 ⇒ 不做（绕过验证码 = 绕过风控）。若将来要做，正确形态是像登录页那样用官方 `AliyunCaptcha.js` 渲染一个领取页（复用既有 `aliyunCaptcha.sceneId`），而非服务端破解 |
+
+
+---
+
+# 10. 第二轮实施（2026-12-09 稍晚）
+
+## 10.1 业务端点也迁到 raw TLS（补齐最后一点头序差异）
+
+新增 `raccoonOfficialFetch`（wire 版 fetch 替身），按官方 **19 头顺序**上线；
+`raccoon-credits.ts` / `raccoon-oauth.ts` 的默认 fetcher、`RaccoonAuth.fetchImpl`、
+`RaccoonAdapter.fetchImpl` 默认值一并切换。**显式注入的桩不受影响**。
+
+⇒ 至此**两条腿都是 raw socket**：对话（Profile C，26 头）与业务（Profile A，19 头）。
+
+## 10.2 ★ 真缺陷：正文随响应头一起到达时读不出 body
+
+`received` 从 0 起算、**没把 `head.rest` 计入**。小响应（余额 / 设置信息）的整个
+body 常与响应头**同一个 TCP 段**到达 ⇒ `received >= content-length` 永不成立
+⇒ 一直等下一块数据 ⇒ 「状态 200 却读不出 body」，读体抛 abort，
+**靠调用方 timeout 才断开**（实测 199ms vs 挂到 20s）。
+
+修法：`received` 以 `head.rest.length` 起算，并在发完 pending 后立刻判一次「已收全」。
+回归守卫在 `tests/unit/raccoon-wire.spec.ts`（变异「回到 0」必红）。
+
+## 10.3 brotli 支持 + 不再声明 zstd
+
+官方业务端点 `Accept-Encoding` 含 `br`，网关**真的**会回 brotli；不解压则
+`response.json()` 直接抛。Node 的 `zlib` 没有 zstd 解压（Node 24 才有）
+⇒ 请求头**去掉 zstd**。**声明与实现必须一致**。
+
+## 10.4 积分有效期（原 P4）已于 2026-12-01 实现，本轮仅验证
+
+先前那次「未接入」的判断是**错的**。实际早已实现：`dailyPackagesOf` 解析
+`biz_type: daily_grant` 的 `expire_at`，按 **FEFO（最早到期先扣）** 夹取
+`daily_points`，产出逐笔到期包。本轮真机验证输出：
+
+```
+每日积分（12月9日 到期）  余= 258  到期=2026-12-09
+每日积分（12月12日 到期） 余= 300  到期=2026-12-12
+奖励积分                 余=7000  到期=(无到期)
+```
+
+## 10.5 仍未做
+
+| # | 项 | 说明 |
+|---|---|---|
+| 1 | **续期 `refresh` 端点** | 两次抓包都未捕获（token 未过期）⇒ 仍未验证 |
+| 2 | **`login_with_authorization_code`** | 只抓到浏览器换 `authorization_code`，桌面端换 token 未捕获 |
+| 3 | **自动领取积分** | 需阿里云无痕验证 ⇒ 不做；若要，正解是像登录页那样用官方 `AliyunCaptcha.js` 渲染领取页 |
+
+## 10.6 验证汇总
+
+- 全量 `16898 passed / 0 failed / 26 skipped`
+- 真机：对话 200 + reasoning、目录 200、积分（含到期）/设置/用户信息 200
+- 变异：首轮 7/7、次轮 3/3 全红
