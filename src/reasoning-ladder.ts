@@ -49,7 +49,8 @@
  * | `off` / `none` | 「关闭思考」。Qoder / Cline / Raccoon 用前者，OpenAI 用后者 |
  * | `minimal` … `high` | OpenAI 通用档位 |
  * | `light` | TRAE 的最弱档（TRAE 自己的名字，比 `minimal` 强一点） |
- * | `on` | Raccoon 的「开启思考」——**没有强度语义**，故与 `high` 同序 |
+ * | `level_1` … `level_5` | **商汤小浣熊的官方档位**，label 依次是 Minimal / Low / Medium / High / Max ⇒ 与同名规范档同 rank |
+ * | `on` | Raccoon 旧版的「开启思考」（**已不再声明**）——没有强度语义，故与 `high` 同序 |
  * | `extra_high` | TRAE 的最强档 |
  * | `xhigh` / `max` | OpenAI / 各家的高强档 |
  * | `ultra` | CC Switch 枚举里最强的一档（本仓库此前没有对应物，登记以便翻译） |
@@ -58,15 +59,37 @@ export const REASONING_EFFORT_RANK: Readonly<Record<string, number>> = Object.fr
   off: 0,
   none: 0,
   minimal: 1,
+  /**
+   * ★ 商汤小浣熊的官方档位 `level_1..level_5`（2026-12-09 登记）。
+   *
+   * ⚠️ **必须登记**：提档策略（`reasoning-default.ts` 的 `strongestDeclaredEffort`）
+   * 只认本表登记过的 id，未登记一律跳过（不猜强度）。不登记 ⇒ 商汤模型的
+   * `defaultEffort` 永远提不上去 ⇒「默认取最强思考档」对商汤**静默失效**
+   * （2026-12-09 用户报障的真根因）。
+   *
+   * 取值依据是**上游目录自己给的 label**（`params.raccoon_thinking.display_levels`）：
+   * `level_1=Minimal` / `level_2=Low` / `level_3=Medium` / `level_4=High` /
+   * `level_5=Max`。⇒ 与同名规范档**同 rank**，这样跨渠道翻译（聚合 / auto
+   * 把 `max` 转发给商汤）能精确落到 `level_5`，反查也能给出 `max`。
+   *
+   * ⚠️ 别改成「简单递增 1..5」：那样 `level_5` 只有 rank 5（= `high`），
+   * 一个 `max` 请求会退到 `level_3`（Medium），跨渠道映射差一档。
+   */
+  level_1: 1,
   light: 2,
   low: 3,
+  level_2: 3,
   medium: 4,
+  level_3: 4,
   high: 5,
+  level_4: 5,
   // 「开启思考」没有强度语义 —— 与 high 同序，使它在规范名里反查成 `high`。
   on: 5,
   extra_high: 6,
   xhigh: 7,
   max: 8,
+  /** 官方最强档（label = Max）⇒ 与 `max` 同 rank。 */
+  level_5: 8,
   ultra: 9,
 })
 

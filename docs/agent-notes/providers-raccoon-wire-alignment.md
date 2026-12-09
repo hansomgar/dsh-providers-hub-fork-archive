@@ -718,3 +718,81 @@ DSH 自己也用 `message.source.kind === 'runtime-context'` 判（`agent-loop/i
 用 `git revert` 逆序回退两个提交（保留历史，将来可再 revert 回来）：
 `d4dfec48`（source.kind + 40 列）与 `42d2d751`（首次加上该头）。
 `tests/unit/raccoon-turn-title.spec.ts` 整文件删除（18 条用例）。
+---
+
+# 14. 修「默认取最强思考档」对商汤失效（2026-12-09）
+
+## 14.1 用户报障
+
+「现在商汤没接入全局设置的默认模型自动选择最大思考强度吗？」
+
+## 14.2 排查结论：不是漏包装，是**强度表没登记**
+
+链路：插件设置「默认取最强思考档」（`reasoningDefault.getEnabled/setEnabled`，
+**默认开**，只有显式 `false` 才算关）→ `withStrongestReasoningDefault`
+（`llm-register-compat.ts:585` **统一漏斗**包所有适配器）→ 把
+`reasoning.defaultEffort` 改写为 `strongestDeclaredEffort(efforts)`。
+
+`strongestDeclaredEffort` 只认 `REASONING_EFFORT_RANK` 里**登记过**的 id
+（未登记一律跳过，不猜强度）。而商汤档位改成官方 `level_1..level_5` 后**没同步登记**：
+
+```
+rank:  off=0  level_1=undefined  level_3=undefined  level_5=undefined
+strongestDeclaredEffort([off,level_1,level_3,level_5]) = undefined
+⇒ withStrongestDefaultEffort 原样返回，defaultEffort 仍是 off ⇒ 默认不思考
+对照：老的 [off,on] ⇒ "on"（以前能提档）
+```
+
+⇒ 这是把档位从 `on/off` 换成 `level_1..level_5` 时引入的**回归**
+（`reasoning-default.ts` 的旧注释里还写着「它让 codearts/raccoon 的
+`['off','on']` 稳定落到 `on`」）。
+
+## 14.3 修法（方案 A）：按上游 label 语义登记强度
+
+上游 `params.raccoon_thinking.display_levels` 自己给的 label 就是强度序：
+`level_1=Minimal` / `level_2=Low` / `level_3=Medium` / `level_4=High` / `level_5=Max`。
+⇒ 与同名规范档**同 rank**：
+
+```ts
+minimal: 1,  level_1: 1,
+low: 3,      level_2: 3,
+medium: 4,   level_3: 4,
+high: 5,     level_4: 5,
+max: 8,      level_5: 8,
+```
+
+⚠️ **刻意不用「简单递增 1..5」**：那样 `level_5` 只有 rank 5（= `high`），
+一个 `max` 请求转发给商汤会退到 `level_3`（Medium），跨渠道映射差一档。
+
+## 14.4 顺带修好的两处（同一个根因）
+
+| 位置 | 修前 | 修后 |
+|---|---|---|
+| 聚合 / auto 渠道把 `max` 转发给商汤 | `unknown` 或 `unexpressible` | `mapped → level_5`（精确） |
+| `/v1/models` 的 `openai_efforts` | 对商汤模型 `undefined` | `max` / `medium` / `minimal` |
+
+## 14.5 验证
+
+- 新增守卫 **14 条**（`raccoon-thinking-rank.spec.ts` 7 + `raccoon-strongest-effort.spec.ts` 7）
+- **变异 4/4 有牙**：删 `level_5` 登记 / 删 `level_1` 登记 / `level_5` 改 5 / `level_3` 改乱序
+- 真机（走完注册漏斗包装 + 真实上游）：
+
+```
+上游目录: can_disable=true  default_level=off  levels=[level_1,level_3,level_5]
+[jet-hub] 思考档位默认取最强：raccoon/sn-deepseek-v4-1-flash-1017 off → level_5
+
+A 开关开（默认）  选择器默认档=level_5 ⇒ wire raccoon_thinking_level="level_5"  ✅
+B 开关关          选择器默认档=off      ⇒ wire raccoon_thinking_level="off"      ✅（逐字节回退）
+```
+
+- 全量 **16908 通过 / 0 失败 / 26 跳过**
+
+## 14.6 ⚠️ 副作用（用户应在意的）
+
+`level_5`（最大思考）会让**思考 token 与正文共享 `max_tokens`**：
+实测用 `max_tokens: 100` 时，`level_5` 的思考把预算吃光，**正文为空**
+（开关关的 `off` 则正常出正文）。DSH 正常请求的 `max_tokens` 很大
+（目录声明 100000），一般不会撞到；但**手工压小预算调试时**会遇到。
+
+若哪天不想要这个行为，把设置页的「默认取最强思考档」关掉即可
+（关掉后逐字节回到各家自己的默认档，商汤即 `off`）。
