@@ -112,6 +112,26 @@ export interface TokenLedgerEntry {
    */
   ttftMs?: number
   /**
+   * **插件前置耗时**（毫秒）= 适配器真正 `fetch` 发出推理请求的时刻 − 请求发起。
+   *
+   * 与 `ttftMs` 同源（同一 `startedAt`），但只量「请求发出之前」这段 ——
+   * 选号（含余额分档）、凭据解析/续期、换票、图片读取、消息序列化、签名等
+   * **插件侧**工作。`ttftMs ≈ preflightMs + upstreamTtftMs`（近似，含网络 RTT）。
+   *
+   * ⚠️ 缺省 = 该适配器未接 `markLedgerDispatch` 打点（不可测 ≠ 0ms）。
+   */
+  preflightMs?: number
+  /**
+   * **上游首字用时**（毫秒）= 收到首个内容帧的时刻 − 适配器 `fetch` 发出时刻。
+   *
+   * 这是「真实的上游首个 token 返回时间」的近似：把插件前置（`preflightMs`）
+   * 从 `ttftMs` 里剥掉后剩下的部分，含网络 RTT + 上游排队/prefill/首 token。
+   * 优化插件前置的目标正是让 `ttftMs ≈ upstreamTtftMs`。
+   *
+   * ⚠️ 缺省 = 未接打点或未产出内容帧（不可测 ≠ 0ms）。
+   */
+  upstreamTtftMs?: number
+  /**
    * 全程耗时里**扣除首块之后**的输出速率（tok/s）。
    *
    * 口径对齐官方（`tokens-per-second.js` 抄的 DeepSeek 口径）：分子是
@@ -183,6 +203,10 @@ export interface TokenLedgerModelRow {
    * `undefined`（显示 `—`，与「平均 0ms」严格区分）。
    */
   avgTtftMs?: number
+  /** 平均插件前置耗时（毫秒）—— 只对有点位的请求取均值；无点位时 `undefined`。 */
+  avgPreflightMs?: number
+  /** 平均上游首字用时（毫秒）—— 只对有点位且有内容帧的请求取均值。 */
+  avgUpstreamTtftMs?: number
   /**
    * 平均输出速率（tok/s）—— 对**有 tps 实测值**的请求取均值（不加权，
    * 「每笔请求的速率」的算术平均，口径与用户直觉一致）。无可测请求时
@@ -443,19 +467,52 @@ function newAggregateTree(): AggregateTree {
  * 本仓库中不存在），故此处改写为「防御性兜底」，避免后来者以为它正在生效。
  */
 const reportedAccounts = new Map<string, string>()
-const requestAccount = new AsyncLocalStorage<{ accountId: string }>()
+const requestAccount = new AsyncLocalStorage<{
+  accountId: string
+  /** 首次发出推理 fetch 的时刻（算插件前置）。 */
+  firstDispatchAt?: number
+  /** 最近一次发出推理 fetch 的时刻（算成功那次的上游首字；换号/重试会更新）。 */
+  lastDispatchAt?: number
+}>()
 
 /** 为一次调用创建可跨 prepareCall 与 stream 传递的账号上下文。 */
-export function createTokenLedgerAccountContext(): { accountId: string } {
+export function createTokenLedgerAccountContext(): {
+  accountId: string
+  firstDispatchAt?: number
+  lastDispatchAt?: number
+} {
   return { accountId: '' }
 }
 
 /** 在指定调用上下文中执行同步或异步工作。 */
 export function runWithTokenLedgerAccountContext<T>(
-  context: { accountId: string },
+  context: { accountId: string; firstDispatchAt?: number; lastDispatchAt?: number },
   action: () => T,
 ): T {
   return requestAccount.run(context, action)
+}
+
+/**
+ * 标记「适配器即将发出推理 fetch」的时刻（相位打点）。
+ *
+ * 各适配器在真正 `fetch` 推理请求**之前**调用一次，包装层据此把首字用时拆成
+ * 「插件前置」（`firstDispatchAt − startedAt`）与「上游首字」
+ * （`firstContentAt − lastDispatchAt`）两段 —— 优化插件前置的目标正是让
+ * `ttftMs ≈ upstreamTtftMs`。
+ *
+ * ⚠️ 绝不抛错、ALS 上下文外静默 no-op（与 {@link reportLedgerAccount} 同纪律）。
+ * ⚠️ 换号/重试会再次调用：`firstDispatchAt` 只记首发，`lastDispatchAt` 逐次更新。
+ */
+export function markLedgerDispatch(): void {
+  try {
+    const scoped = requestAccount.getStore()
+    if (scoped === undefined) return
+    const now = Date.now()
+    if (scoped.firstDispatchAt === undefined) scoped.firstDispatchAt = now
+    scoped.lastDispatchAt = now
+  } catch {
+    // 打点失败绝不反噬推理。
+  }
 }
 
 /**
@@ -729,6 +786,8 @@ export function recordTokenUsage(entry: Omit<TokenLedgerEntry, 'ts'> & { ts?: nu
     // 账号：空串/缺失统一省略字段（「未归属」与「空账号」不伪造）。
     const accountId = typeof entry.accountId === 'string' ? entry.accountId.slice(0, 64) : ''
     const ttft = clampCount(entry.ttftMs)
+    const preflight = readOptionalCount(entry.preflightMs)
+    const upstreamTtft = readOptionalCount(entry.upstreamTtftMs)
     const duration = clampCount(entry.durationMs)
     const outputTokens = clampCount(entry.outputTokens)
     // TPS（官方口径）：分子 = 全部输出 token（含思考），分母 = 首块之后 → 结束。
@@ -777,6 +836,9 @@ export function recordTokenUsage(entry: Omit<TokenLedgerEntry, 'ts'> & { ts?: nu
       ...(reasoning > 0 ? { reasoningTokens: reasoning } : {}),
       // 首字用时：0 = 无任何块（失败/秒回空）⇒ 省略（不可测 ≠ 0ms）。
       ...(ttft > 0 ? { ttftMs: ttft } : {}),
+      // 相位拆分（前置/上游首字）：未接打点的适配器两字段都缺省（不可测 ≠ 0ms）。
+      ...(preflight !== undefined ? { preflightMs: preflight } : {}),
+      ...(upstreamTtft !== undefined ? { upstreamTtftMs: upstreamTtft } : {}),
       ...(tps !== undefined ? { tps } : {}),
       durationMs: duration,
       ...(typeof entry.error === 'string' && entry.error.length > 0
@@ -867,6 +929,10 @@ function emptyTotals(): AccumulatingTotals {
     // 均值的**累加器**：先攒 Σ 与份数，读取收尾时才算除法（见 finalizeAverages）。
     ttftSumMs: 0,
     ttftCount: 0,
+    preflightSumMs: 0,
+    preflightCount: 0,
+    upstreamTtftSumMs: 0,
+    upstreamTtftCount: 0,
     tpsSum: 0,
     tpsCount: 0,
     tpsHistogram: {},
@@ -877,6 +943,10 @@ function emptyTotals(): AccumulatingTotals {
 export interface AccumulatingTotals extends Omit<TokenLedgerModelRow, 'model' | 'totalTokens' | 'p50Tps' | 'p90Tps'> {
   ttftSumMs: number
   ttftCount: number
+  preflightSumMs: number
+  preflightCount: number
+  upstreamTtftSumMs: number
+  upstreamTtftCount: number
   tpsSum: number
   tpsCount: number
   tpsHistogram: Record<string, number>
@@ -925,6 +995,8 @@ function finalizeAverages(t: AccumulatingTotals): Omit<TokenLedgerModelRow, 'mod
     errors: t.errors,
     totalTokens: t.inputTokens + t.cacheReadTokens + t.outputTokens,
     ...(t.ttftCount > 0 ? { avgTtftMs: Math.round(t.ttftSumMs / t.ttftCount) } : {}),
+    ...(t.preflightCount > 0 ? { avgPreflightMs: Math.round(t.preflightSumMs / t.preflightCount) } : {}),
+    ...(t.upstreamTtftCount > 0 ? { avgUpstreamTtftMs: Math.round(t.upstreamTtftSumMs / t.upstreamTtftCount) } : {}),
     ...(t.tpsCount > 0 ? { avgTps: Math.round((t.tpsSum / t.tpsCount) * 10) / 10 } : {}),
     ...(p50Tps !== undefined ? { p50Tps } : {}),
     ...(p90Tps !== undefined ? { p90Tps } : {}),
@@ -941,6 +1013,17 @@ function accumulate(totals: AccumulatingTotals, entry: TokenLedgerEntry): void {
   if (entry.ttftMs !== undefined && entry.ttftMs > 0) {
     totals.ttftSumMs += entry.ttftMs
     totals.ttftCount += 1
+  }
+  // 相位拆分：只收有点位的样本（未接打点的适配器缺省，不摊薄均值）。
+  if (entry.preflightMs !== undefined && entry.preflightMs >= 0) {
+    totals.preflightSumMs += entry.preflightMs
+    totals.preflightCount += 1
+  }
+  // ⚠️ upstreamTtftMs 用 `>= 0`：0 是「首内容帧与末发同毫秒」的**合法实测值**
+  // （不是「无内容」——无内容时它压根不会被计算出来，缺省才是不可测）。
+  if (entry.upstreamTtftMs !== undefined && entry.upstreamTtftMs >= 0) {
+    totals.upstreamTtftSumMs += entry.upstreamTtftMs
+    totals.upstreamTtftCount += 1
   }
   if (entry.tps !== undefined && entry.tps > 0) {
     totals.tpsSum += entry.tps
@@ -977,6 +1060,10 @@ function addAggregateTotals(
   target.errors += source.errors
   target.ttftSumMs += source.ttftSumMs
   target.ttftCount += source.ttftCount
+  target.preflightSumMs += source.preflightSumMs
+  target.preflightCount += source.preflightCount
+  target.upstreamTtftSumMs += source.upstreamTtftSumMs
+  target.upstreamTtftCount += source.upstreamTtftCount
   target.tpsSum += source.tpsSum
   target.tpsCount += source.tpsCount
   target.tpsHistogram = mergeTpsHistograms(target.tpsHistogram, source.tpsHistogram)
@@ -1178,6 +1265,12 @@ export interface TokenLedgerDayBucket {
   /** Σ(首字用时) 与样本数 —— 均值由读取方计算（Σ/份数，避免存小数漂移）。 */
   ttftSumMs: number
   ttftCount: number
+  /** Σ(插件前置) 与样本数（相位拆分，缺省=未接打点）。 */
+  preflightSumMs: number
+  preflightCount: number
+  /** Σ(上游首字) 与样本数（同上）。 */
+  upstreamTtftSumMs: number
+  upstreamTtftCount: number
   /** Σ(TPS) 与样本数（同上）。 */
   tpsSum: number
   tpsCount: number
@@ -1246,6 +1339,10 @@ export function mergeDayEntry(days: TokenLedgerDayMap, entry: TokenLedgerEntry):
       errors: 0,
       ttftSumMs: 0,
       ttftCount: 0,
+      preflightSumMs: 0,
+      preflightCount: 0,
+      upstreamTtftSumMs: 0,
+      upstreamTtftCount: 0,
       tpsSum: 0,
       tpsCount: 0,
       tpsHistogram: {},
@@ -1259,6 +1356,15 @@ export function mergeDayEntry(days: TokenLedgerDayMap, entry: TokenLedgerEntry):
   if (entry.ttftMs !== undefined && entry.ttftMs > 0) {
     bucket.ttftSumMs += entry.ttftMs
     bucket.ttftCount += 1
+  }
+  // 相位拆分样本：与内存聚合同口径，只收有点位的请求。
+  if (entry.preflightMs !== undefined && entry.preflightMs >= 0) {
+    bucket.preflightSumMs += entry.preflightMs
+    bucket.preflightCount += 1
+  }
+  if (entry.upstreamTtftMs !== undefined && entry.upstreamTtftMs >= 0) {
+    bucket.upstreamTtftSumMs += entry.upstreamTtftMs
+    bucket.upstreamTtftCount += 1
   }
   if (entry.tps !== undefined && entry.tps > 0) {
     bucket.tpsSum += entry.tps

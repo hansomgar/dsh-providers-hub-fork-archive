@@ -26,7 +26,7 @@ function makeEntry(over: Partial<Omit<TokenLedgerEntry, 'ts'>> = {}): Omit<Token
 }
 
 describe('createTokenLedgerStore（文件后端）', () => {
-  it('超过 5 分钟但持有进程仍存活时不得回收写锁', () => {
+  it('超过 5 分钟但持有进程仍存活时不得回收写锁', async () => {
     const home = mkdtempSync(join(tmpdir(), 'token-ledger-live-lock-'))
     const prev = process.env.DSH_JET_HUB_STATE_DIR
     process.env.DSH_JET_HUB_STATE_DIR = home
@@ -38,7 +38,7 @@ describe('createTokenLedgerStore（文件后端）', () => {
       utimesSync(lockPath, old, old)
 
       const store = createTokenLedgerStore({ logger: undefined } as never)
-      store.flush()
+      await store.flush()
 
       expect(existsSync(join(lockPath, 'owner.json'))).toBe(true)
       expect(existsSync(join(home, 'jet-hub', 'token-ledger.json'))).toBe(false)
@@ -49,7 +49,7 @@ describe('createTokenLedgerStore（文件后端）', () => {
     }
   })
 
-  it('append 后 flush 落盘；新实例 load 读回一致', () => {
+  it('append 后 flush 落盘；新实例 load 读回一致', async () => {
     const home = mkdtempSync(join(tmpdir(), 'token-ledger-store-'))
     const store = createTokenLedgerStore({ logger: undefined, get: () => undefined } as never)
     // ⚠️ createTokenLedgerStore 走 resolveJetHubHome(ctx)：无 profileContext 时
@@ -59,7 +59,7 @@ describe('createTokenLedgerStore（文件后端）', () => {
     try {
       const store2 = createTokenLedgerStore({ logger: undefined } as never)
       store2.append({ ts: Date.UTC(2026, 9, 5, 2, 0, 0), ...makeEntry() })
-      store2.flush()
+      await store2.flush()
       const file = join(home, 'jet-hub', 'token-ledger.json')
       expect(existsSync(file)).toBe(true)
       // 落盘格式带 schema 标记
@@ -78,7 +78,7 @@ describe('createTokenLedgerStore（文件后端）', () => {
     void store
   })
 
-  it('append 持续合并到同一日桶（多次 append 不增行）', () => {
+  it('append 持续合并到同一日桶（多次 append 不增行）', async () => {
     const home = mkdtempSync(join(tmpdir(), 'token-ledger-store-'))
     const prev = process.env.DSH_JET_HUB_STATE_DIR
     process.env.DSH_JET_HUB_STATE_DIR = home
@@ -87,7 +87,7 @@ describe('createTokenLedgerStore（文件后端）', () => {
       for (let i = 0; i < 5; i++) {
         store.append({ ts: Date.UTC(2026, 9, 5, 3, i, 0), ...makeEntry({ inputTokens: 1 }) })
       }
-      store.flush()
+      await store.flush()
       const days = store.load()
       const bucket = days.get('2026-10-05')!.get('direct|codearts||GLM-5.2')!
       expect(bucket.requests).toBe(5)
@@ -98,7 +98,7 @@ describe('createTokenLedgerStore（文件后端）', () => {
     }
   })
 
-  it('deleteDay 只删除选中日期；重启与后续新请求都不会恢复旧累计', () => {
+  it('deleteDay 只删除选中日期；重启与后续新请求都不会恢复旧累计', async () => {
     const home = mkdtempSync(join(tmpdir(), 'token-ledger-delete-day-'))
     const prev = process.env.DSH_JET_HUB_STATE_DIR
     process.env.DSH_JET_HUB_STATE_DIR = home
@@ -106,12 +106,12 @@ describe('createTokenLedgerStore（文件后端）', () => {
       const store = createTokenLedgerStore({ logger: undefined } as never)
       store.append({ ts: Date.UTC(2026, 9, 5, 2, 0, 0), ...makeEntry({ inputTokens: 20 }) })
       store.append({ ts: Date.UTC(2026, 9, 6, 2, 0, 0), ...makeEntry({ inputTokens: 30 }) })
-      store.flush()
+      await store.flush()
 
       expect(store.deleteDay('2026-10-05')).toBe(true)
       expect(store.load().has('2026-10-05')).toBe(false)
       expect(store.load().get('2026-10-06')?.get('direct|codearts||GLM-5.2')?.inputTokens).toBe(30)
-      store.flush()
+      await store.flush()
 
       const file = join(home, 'jet-hub', 'token-ledger.json')
       const saved = JSON.parse(readFileSync(file, 'utf-8')) as { days: Record<string, unknown> }
@@ -120,7 +120,7 @@ describe('createTokenLedgerStore（文件后端）', () => {
       // 删除后当天的新请求从零开始，不会把已删历史基线重新加回来。
       const restarted = createTokenLedgerStore({ logger: undefined } as never)
       restarted.append({ ts: Date.UTC(2026, 9, 5, 3, 0, 0), ...makeEntry({ inputTokens: 2 }) })
-      restarted.flush()
+      await restarted.flush()
       const next = createTokenLedgerStore({ logger: undefined } as never).load()
       expect(next.get('2026-10-05')?.get('direct|codearts||GLM-5.2')?.inputTokens).toBe(2)
       expect(next.get('2026-10-06')?.get('direct|codearts||GLM-5.2')?.inputTokens).toBe(30)
@@ -155,7 +155,7 @@ describe('createTokenLedgerStore（文件后端）', () => {
    * ⚠️ 这条必须**两个实例**才照得出来：原有用例每条只建一个 store，永远不会
    * 出现「空表覆盖盘上数据」的窗口。
    */
-  it('★ 重启：新实例首次落盘不得抹掉盘上历史日（构造时必须先读盘）', () => {
+  it('★ 重启：新实例首次落盘不得抹掉盘上历史日（构造时必须先读盘）', async () => {
     const home = mkdtempSync(join(tmpdir(), 'token-ledger-restart-'))
     const prev = process.env.DSH_JET_HUB_STATE_DIR
     process.env.DSH_JET_HUB_STATE_DIR = home
@@ -167,14 +167,14 @@ describe('createTokenLedgerStore（文件后端）', () => {
       // ── 会话 1：历史日 10-01 记一笔并落盘 ──
       const first = createTokenLedgerStore({ logger: undefined } as never)
       first.append({ ts: Date.UTC(2026, 9, 1, 2, 0, 0), ...makeEntry() })
-      first.flush()
+      await first.flush()
       const key = 'direct|codearts||GLM-5.2'
       expect(readDays()['2026-10-01']![key]!.inputTokens).toBe(10)
 
       // ── 模拟进程重启：全新实例（**不手工读盘**，复现 index.ts 的真实路径）──
       const second = createTokenLedgerStore({ logger: undefined } as never)
       second.append({ ts: Date.UTC(2026, 9, 5, 2, 0, 0), ...makeEntry({ inputTokens: 7 }) })
-      second.flush()
+      await second.flush()
 
       // 历史日必须仍在（修复前这里整个日键消失）
       expect(Object.keys(readDays())).toContain('2026-10-01')
@@ -196,7 +196,7 @@ describe('createTokenLedgerStore（文件后端）', () => {
    *
    * 契约：读盘**只在构造时发生一次**；此后 `load()` 是纯内存读。
    */
-  it('★ 运行中读取不得覆盖未落盘的计数（读盘只在构造时一次）', () => {
+  it('★ 运行中读取不得覆盖未落盘的计数（读盘只在构造时一次）', async () => {
     const home = mkdtempSync(join(tmpdir(), 'token-ledger-read-'))
     const prev = process.env.DSH_JET_HUB_STATE_DIR
     process.env.DSH_JET_HUB_STATE_DIR = home
@@ -208,7 +208,7 @@ describe('createTokenLedgerStore（文件后端）', () => {
 
       // 3 笔 → 落盘
       for (let i = 0; i < 3; i++) store.append({ ts: Date.now(), ...makeEntry() })
-      store.flush()
+      await store.flush()
       expect(mem()).toBe(30)
 
       // 再记 3 笔（防抖窗口内，尚未落盘）
@@ -239,7 +239,7 @@ describe('createTokenLedgerStore（文件后端）', () => {
    * N 再记 5 并 flush           : 盘 = 6     ← O 的 100 也丢（期望 106）
    * ```
    */
-  it('★ 两实例并存：后 flush 者不得抹掉先者的数据（增量合并写）', () => {
+  it('★ 两实例并存：后 flush 者不得抹掉先者的数据（增量合并写）', async () => {
     const home = mkdtempSync(join(tmpdir(), 'token-ledger-clobber-'))
     const prev = process.env.DSH_JET_HUB_STATE_DIR
     process.env.DSH_JET_HUB_STATE_DIR = home
@@ -258,16 +258,16 @@ describe('createTokenLedgerStore（文件后端）', () => {
 
       const newer = createTokenLedgerStore({ logger: undefined } as never)
       newer.append({ ts: Date.now(), ...makeEntry({ inputTokens: 1 }) })
-      newer.flush()
+      await newer.flush()
       expect(disk()).toBe(1)
 
       // 旧 fiber 的 dispose：不得抹掉 N 刚写进去的 1
-      older.flush()
+      await older.flush()
       expect(disk(), '旧实例 flush 后不得抹掉新实例的数据').toBe(101)
 
       // 新实例继续记账：两边的数据都要在（不是互相覆盖）
       newer.append({ ts: Date.now(), ...makeEntry({ inputTokens: 5 }) })
-      newer.flush()
+      await newer.flush()
       expect(disk(), '双向都不得丢').toBe(106)
     } finally {
       if (prev === undefined) delete process.env.DSH_JET_HUB_STATE_DIR
@@ -282,7 +282,7 @@ describe('createTokenLedgerStore（文件后端）', () => {
    * 这是同机多 profile 共享同一 home 的真实场景（`permanent-lock-store.ts` 开篇
    * 与本文档模块头均已记载该共享关系）。
    */
-  it('★ 别实例后写的数据不被本实例覆盖（跨实例可见性）', () => {
+  it('★ 别实例后写的数据不被本实例覆盖（跨实例可见性）', async () => {
     const home = mkdtempSync(join(tmpdir(), 'token-ledger-visible-'))
     const prev = process.env.DSH_JET_HUB_STATE_DIR
     process.env.DSH_JET_HUB_STATE_DIR = home
@@ -297,15 +297,15 @@ describe('createTokenLedgerStore（文件后端）', () => {
 
       const a = createTokenLedgerStore({ logger: undefined } as never)
       a.append({ ts: Date.now(), ...makeEntry({ inputTokens: 100 }) })
-      a.flush()
+      await a.flush()
 
       const b = createTokenLedgerStore({ logger: undefined } as never) // B 构造时看到 100
       a.append({ ts: Date.now(), ...makeEntry({ inputTokens: 50 }) })
-      a.flush() // 盘 = 150
+      await a.flush() // 盘 = 150
 
       // B 自己的内存视图滞后，但它 flush 时必须把 A 的 50 合并保留
       b.append({ ts: Date.now(), ...makeEntry({ inputTokens: 7 }) })
-      b.flush()
+      await b.flush()
       expect(disk(), 'A 后写的 50 不得被 B 抹掉').toBe(157)
     } finally {
       if (prev === undefined) delete process.env.DSH_JET_HUB_STATE_DIR
@@ -314,7 +314,7 @@ describe('createTokenLedgerStore（文件后端）', () => {
   })
 
   /** 合并写不得重复计数：反复 flush 幂等（基线前移后增量应为 0）。 */
-  it('★ 反复 flush 不重复计数（增量基线正确前移）', () => {
+  it('★ 反复 flush 不重复计数（增量基线正确前移）', async () => {
     const home = mkdtempSync(join(tmpdir(), 'token-ledger-idem-'))
     const prev = process.env.DSH_JET_HUB_STATE_DIR
     process.env.DSH_JET_HUB_STATE_DIR = home
@@ -328,10 +328,10 @@ describe('createTokenLedgerStore（文件后端）', () => {
       }
       const store = createTokenLedgerStore({ logger: undefined } as never)
       store.append({ ts: Date.now(), ...makeEntry({ inputTokens: 10 }) })
-      store.flush()
+      await store.flush()
       expect(disk()).toBe(10)
-      store.flush()
-      store.flush()
+      await store.flush()
+      await store.flush()
       expect(disk(), '重复 flush 不得累加').toBe(10)
     } finally {
       if (prev === undefined) delete process.env.DSH_JET_HUB_STATE_DIR
@@ -349,7 +349,7 @@ describe('createTokenLedgerStore（文件后端）', () => {
    *
    * 判据：零增量的桶必须**完全不碰**盘上那一格。
    */
-  it('★ 幽灵日：外部删除的日键不得被零增量重建（否则重启后真值变 0）', () => {
+  it('★ 幽灵日：外部删除的日键不得被零增量重建（否则重启后真值变 0）', async () => {
     const home = mkdtempSync(join(tmpdir(), 'token-ledger-ghost-'))
     const prev = process.env.DSH_JET_HUB_STATE_DIR
     process.env.DSH_JET_HUB_STATE_DIR = home
@@ -365,7 +365,7 @@ describe('createTokenLedgerStore（文件后端）', () => {
       const store = createTokenLedgerStore({ logger: undefined } as never)
       store.append({ ts: Date.now() - 24 * 60 * 60 * 1000, ...makeEntry({ inputTokens: 20 }) })
       store.append({ ts: Date.now(), ...makeEntry({ inputTokens: 30 }) })
-      store.flush()
+      await store.flush()
       expect(readDoc().days![yesterday]).toBeDefined()
 
       // 外部删掉「昨天」日键
@@ -375,7 +375,7 @@ describe('createTokenLedgerStore（文件后端）', () => {
 
       // 本实例再记一笔（内存里昨天仍是 20）并 flush
       store.append({ ts: Date.now(), ...makeEntry({ inputTokens: 1 }) })
-      store.flush()
+      await store.flush()
 
       expect(readDoc().days![yesterday], '被外部删除的日键不得被重建').toBeUndefined()
       // 今天的数据照常累加（不能因跳过零增量而漏记）
@@ -387,7 +387,7 @@ describe('createTokenLedgerStore（文件后端）', () => {
   })
 
   /** 零增量时不得重写文件（内容与 mtime 都不该变）—— 幽灵日的另一面。 */
-  it('★ 无增量时 flush 不重写文件', () => {
+  it('★ 无增量时 flush 不重写文件', async () => {
     const home = mkdtempSync(join(tmpdir(), 'token-ledger-noop-'))
     const prev = process.env.DSH_JET_HUB_STATE_DIR
     process.env.DSH_JET_HUB_STATE_DIR = home
@@ -395,11 +395,11 @@ describe('createTokenLedgerStore（文件后端）', () => {
       const file = join(home, 'jet-hub', 'token-ledger.json')
       const store = createTokenLedgerStore({ logger: undefined } as never)
       store.append({ ts: Date.now(), ...makeEntry({ inputTokens: 5 }) })
-      store.flush()
+      await store.flush()
       const before = readFileSync(file, 'utf-8')
       const mtimeBefore = statSync(file).mtimeMs
       // 不再 append，直接再 flush：应无增量可写
-      store.flush()
+      await store.flush()
       expect(readFileSync(file, 'utf-8'), '内容不该变').toBe(before)
       expect(statSync(file).mtimeMs, '不该重写文件').toBe(mtimeBefore)
     } finally {
@@ -419,7 +419,7 @@ describe('createTokenLedgerStore（文件后端）', () => {
    * ⚠️ 本用例守护的正是 `isZeroBucket` 的**全字段**判据：实测把该函数改成
    * 「只查 inputTokens/outputTokens」后，其余 11 条用例**全部仍绿**，只有本条变红。
    */
-  it('★ 纯失败请求（token 全 0 但 requests/errors 为 1）必须落盘', () => {
+  it('★ 纯失败请求（token 全 0 但 requests/errors 为 1）必须落盘', async () => {
     const home = mkdtempSync(join(tmpdir(), 'token-ledger-failed-'))
     const prev = process.env.DSH_JET_HUB_STATE_DIR
     process.env.DSH_JET_HUB_STATE_DIR = home
@@ -440,14 +440,14 @@ describe('createTokenLedgerStore（文件后端）', () => {
 
       const store = createTokenLedgerStore({ logger: undefined } as never)
       store.append({ ts: Date.now(), ...failed })
-      store.flush()
+      await store.flush()
       expect(bucket()?.requests, '失败请求必须计入 requests').toBe(1)
       expect(bucket()?.errors, '失败请求必须计入 errors').toBe(1)
       expect(bucket()?.inputTokens).toBe(0)
 
       // 第二笔纯失败：增量必须继续累加（不是被"看起来全 0"吞掉）
       store.append({ ts: Date.now(), ...failed })
-      store.flush()
+      await store.flush()
       expect(bucket()?.requests).toBe(2)
       expect(bucket()?.errors).toBe(2)
       expect(bucket()?.reportedRequests, '未报 usage 的请求不计入 reportedRequests').toBe(0)
@@ -485,7 +485,7 @@ describe('createTokenLedgerStore（文件后端）', () => {
    * 判据必须是**一套**（`token-ledger.ts` 的 `parseDayBucketKey`），本用例锁死
    * 「写入 → 落盘 → 新实例读回」这条链上不丢数据。
    */
-  it('★ 空 model / 空 account 的桶必须能读回（写入与读取判据同构）', () => {
+  it('★ 空 model / 空 account 的桶必须能读回（写入与读取判据同构）', async () => {
     const home = mkdtempSync(join(tmpdir(), 'token-ledger-empty-model-'))
     const prev = process.env.DSH_JET_HUB_STATE_DIR
     process.env.DSH_JET_HUB_STATE_DIR = home
@@ -495,7 +495,7 @@ describe('createTokenLedgerStore（文件后端）', () => {
       store.append({ ts: Date.UTC(2026, 9, 5, 2, 0, 0), ...makeEntry({ model: '', inputTokens: 77 }) })
       // account 空串（单账号 provider 的合法取值）
       store.append({ ts: Date.UTC(2026, 9, 6, 2, 0, 0), ...makeEntry({ accountId: '', inputTokens: 5 }) })
-      store.flush()
+      await store.flush()
 
       const file = join(home, 'jet-hub', 'token-ledger.json')
       const saved = JSON.parse(readFileSync(file, 'utf-8')) as { days: Record<string, Record<string, { inputTokens: number }>> }
@@ -554,7 +554,7 @@ describe('createTokenLedgerStore（文件后端）', () => {
    * ⇒ 单侧启发式必然做反一半。本用例锁定当前语义：**只写增量，不复活**。
    * 保护下限是「损坏原件留档 `.corrupt-*`，可人工恢复」+「本进程内 UI 仍读内存」。
    */
-  it('★ 损坏搬走后只写增量：既不留档丢失，也不复活历史（取舍用例）', () => {
+  it('★ 损坏搬走后只写增量：既不留档丢失，也不复活历史（取舍用例）', async () => {
     const home = mkdtempSync(join(tmpdir(), 'token-ledger-corrupt-'))
     const prev = process.env.DSH_JET_HUB_STATE_DIR
     process.env.DSH_JET_HUB_STATE_DIR = home
@@ -563,14 +563,14 @@ describe('createTokenLedgerStore（文件后端）', () => {
       const store = createTokenLedgerStore({ logger: undefined } as never)
       store.append({ ts: Date.UTC(2026, 9, 5, 2, 0, 0), ...makeEntry({ inputTokens: 100 }) })
       store.append({ ts: Date.UTC(2026, 9, 6, 2, 0, 0), ...makeEntry({ inputTokens: 30 }) })
-      store.flush()
+      await store.flush()
 
       // 外部把账本写坏（手工编辑 / 旧版本整体覆盖）
       writeFileSync(file, '{ broken json')
 
       // 同一实例继续记账并 flush：readFile 会搬走损坏文件（留档），随后只写增量
       store.append({ ts: Date.UTC(2026, 9, 7, 2, 0, 0), ...makeEntry({ inputTokens: 7 }) })
-      store.flush()
+      await store.flush()
 
       // ① 损坏原件必须留档（这是本取舍的「保护下限」：可人工恢复）
       expect(readdirSync(join(home, 'jet-hub')).some((name) => name.includes('.corrupt-')), '损坏原件必须留档').toBe(true)
@@ -594,7 +594,7 @@ describe('createTokenLedgerStore（文件后端）', () => {
    * （`existsSync === false`），旧实现的全量重建防线会让被删的日全部回来 ——
    * 直接覆盖用户清空历史的意图。本用例锁死新语义。
    */
-  it('★ 用户主动 rm 整个账本后，flush 不得复活已删历史', () => {
+  it('★ 用户主动 rm 整个账本后，flush 不得复活已删历史', async () => {
     const home = mkdtempSync(join(tmpdir(), 'token-ledger-user-del-'))
     const prev = process.env.DSH_JET_HUB_STATE_DIR
     process.env.DSH_JET_HUB_STATE_DIR = home
@@ -603,11 +603,11 @@ describe('createTokenLedgerStore（文件后端）', () => {
       const store = createTokenLedgerStore({ logger: undefined } as never)
       store.append({ ts: Date.UTC(2026, 9, 5, 2, 0, 0), ...makeEntry({ inputTokens: 100 }) })
       store.append({ ts: Date.UTC(2026, 9, 6, 2, 0, 0), ...makeEntry({ inputTokens: 30 }) })
-      store.flush()
+      await store.flush()
 
       rmSync(file) // 用户主动清空历史的最直接做法
       store.append({ ts: Date.UTC(2026, 9, 7, 2, 0, 0), ...makeEntry({ inputTokens: 7 }) })
-      store.flush()
+      await store.flush()
 
       const days = JSON.parse(readFileSync(file, 'utf-8')).days as Record<string, unknown>
       expect(days['2026-10-05'], '用户删掉的历史被复活了').toBeUndefined()
@@ -635,7 +635,7 @@ describe('createTokenLedgerStore（文件后端）', () => {
    *
    * 本用例锁死的正是这条不变式：**损坏文档下删除，其他日期必须完好**。
    */
-  it('★ 损坏文件下 deleteDay：其他日期在内存与磁盘上都不得消失', () => {
+  it('★ 损坏文件下 deleteDay：其他日期在内存与磁盘上都不得消失', async () => {
     const home = mkdtempSync(join(tmpdir(), 'token-ledger-delete-corrupt-'))
     const prev = process.env.DSH_JET_HUB_STATE_DIR
     process.env.DSH_JET_HUB_STATE_DIR = home
@@ -644,7 +644,7 @@ describe('createTokenLedgerStore（文件后端）', () => {
       const store = createTokenLedgerStore({ logger: undefined } as never)
       store.append({ ts: Date.UTC(2026, 9, 5, 2, 0, 0), ...makeEntry({ inputTokens: 100 }) })
       store.append({ ts: Date.UTC(2026, 9, 6, 2, 0, 0), ...makeEntry({ inputTokens: 30 }) })
-      store.flush()
+      await store.flush()
 
       writeFileSync(file, '{ broken json')
       // 允许抛错（盘上文档已损坏、写不出去）也允许成功 —— 但**无论哪种，其他日期都不能丢**
@@ -673,7 +673,7 @@ describe('createTokenLedgerStore（文件后端）', () => {
    *
    * 守卫已删除；本用例锁死「存在超期日键时删除照常可用」。
    */
-  it('★ 存在超过保留期的老日键时，deleteDay 仍必须可用（守卫时代曾永久失效）', () => {
+  it('★ 存在超过保留期的老日键时，deleteDay 仍必须可用（守卫时代曾永久失效）', async () => {
     const home = mkdtempSync(join(tmpdir(), 'token-ledger-prune-delete-'))
     const prev = process.env.DSH_JET_HUB_STATE_DIR
     process.env.DSH_JET_HUB_STATE_DIR = home
@@ -684,7 +684,7 @@ describe('createTokenLedgerStore（文件后端）', () => {
       store.append({ ts: Date.now() - 100 * 24 * 60 * 60 * 1000, ...makeEntry({ inputTokens: 5 }) })
       const todayTs = Date.now()
       store.append({ ts: todayTs, ...makeEntry({ inputTokens: 10 }) })
-      store.flush()
+      await store.flush()
 
       type Doc = { days?: Record<string, unknown> }
       const onDisk = Object.keys((JSON.parse(readFileSync(file, 'utf-8')) as Doc).days ?? {})
@@ -711,7 +711,7 @@ describe('createTokenLedgerStore（文件后端）', () => {
    * ⚠️ 注意与「幽灵日」规则不冲突：那条说的是 **flush 不得把外部删除的日键写回盘**，
    * 本用例说的是 **deleteDay 不得因此拒绝**。两条各管一侧，互不矛盾。
    */
-  it('★ 外部删除某日键（幽灵日）后，本实例仍能删除其它日期', () => {
+  it('★ 外部删除某日键（幽灵日）后，本实例仍能删除其它日期', async () => {
     const home = mkdtempSync(join(tmpdir(), 'token-ledger-ghost-delete-'))
     const prev = process.env.DSH_JET_HUB_STATE_DIR
     process.env.DSH_JET_HUB_STATE_DIR = home
@@ -720,7 +720,7 @@ describe('createTokenLedgerStore（文件后端）', () => {
       const store = createTokenLedgerStore({ logger: undefined } as never)
       store.append({ ts: Date.UTC(2026, 9, 5, 2, 0, 0), ...makeEntry({ inputTokens: 100 }) })
       store.append({ ts: Date.UTC(2026, 9, 6, 2, 0, 0), ...makeEntry({ inputTokens: 30 }) })
-      store.flush()
+      await store.flush()
 
       // 外部删掉 10-06（手工编辑 / 另一实例合法删除）
       const doc = JSON.parse(readFileSync(file, 'utf-8')) as { days: Record<string, unknown> }
@@ -756,14 +756,14 @@ describe('createTokenLedgerStore（文件后端）', () => {
    */
   describe('★ deleteDay 磁盘行为：盘上缺桶/缺日时不额外抹数据', () => {
     /** 建一个含 10-05/10-06 的 store，落盘后按 mutate 改写盘上文档。 */
-    function seedThenMutate(mutate: (file: string) => void) {
+    async function seedThenMutate(mutate: (file: string) => void) {
       const home = mkdtempSync(join(tmpdir(), 'token-ledger-disk-del-'))
       process.env.DSH_JET_HUB_STATE_DIR = home
       const file = join(home, 'jet-hub', 'token-ledger.json')
       const store = createTokenLedgerStore({ logger: undefined } as never)
       store.append({ ts: Date.UTC(2026, 9, 5, 2, 0, 0), ...makeEntry({ inputTokens: 100 }) })
       store.append({ ts: Date.UTC(2026, 9, 6, 2, 0, 0), ...makeEntry({ inputTokens: 30 }) })
-      store.flush()
+      await store.flush()
       mutate(file)
       return { home, file, store }
     }
@@ -819,9 +819,9 @@ describe('createTokenLedgerStore（文件后端）', () => {
     ]
 
     for (const { name, mutate } of scenarios) {
-      it(`形态「${name}」：内存保留其他日期；盘上不额外抹`, () => {
+      it(`形态「${name}」：内存保留其他日期；盘上不额外抹`, async () => {
         const prev = process.env.DSH_JET_HUB_STATE_DIR
-        const { file, store } = seedThenMutate(mutate)
+        const { file, store } = await seedThenMutate(mutate)
         try {
           const before = otherBuckets(file, '2026-10-05')
           // 允许抛错（损坏/不可写）也允许成功 —— 但结果必须满足下面两条

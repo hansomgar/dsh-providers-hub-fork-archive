@@ -114,6 +114,40 @@ describe('BuddyBalanceSelector.balanceOf（带 TTL 的余额查询）', () => {
     expect(calls).toEqual(['a1', 'a1'])
   })
 
+  it('同账号并发 balanceOf 只查询一次，所有等待方复用同一结果', async () => {
+    const { selector, calls } = makeSelector({
+      a1: balance(pkg({ remaining: 250, deductionEndTime: NOW + 9 * DAY })),
+    })
+
+    const results = await Promise.all([
+      selector.balanceOf(account('a1')),
+      selector.balanceOf(account('a1')),
+      selector.balanceOf(account('a1')),
+    ])
+
+    expect(calls).toEqual(['a1'])
+    expect(results[0]).toMatchObject({ id: 'a1', ok: true, expiringBalance: 250 })
+    expect(results[1]).toBe(results[0])
+    expect(results[2]).toBe(results[0])
+  })
+
+  it('查询失败后清理单飞状态，下一次 balanceOf 能立即重新查询', async () => {
+    const flaky: Record<string, CreditBalance | null | Error> = {
+      a1: new Error('temporary failure'),
+    }
+    const { selector, calls } = makeSelector(flaky, { errorTtlMs: 0 })
+
+    const first = await selector.balanceOf(account('a1'))
+    expect(first.ok).toBe(false)
+    expect(first.error).toContain('temporary failure')
+
+    flaky.a1 = balance(pkg({ remaining: 5000, deductionEndTime: NOW + 9 * DAY }))
+    const second = await selector.balanceOf(account('a1'))
+    expect(second.ok).toBe(true)
+    expect(second.expiringBalance).toBe(5000)
+    expect(calls).toEqual(['a1', 'a1'])
+  })
+
   /**
    * ⚠️ **真实缺陷**（用户报障 2026-09-29）：失败结果曾被按成功的那份 60 秒 TTL
    * 缓存 —— 一次网络抖动就让整池在 60 秒内全部判"不可用"，用户被告知

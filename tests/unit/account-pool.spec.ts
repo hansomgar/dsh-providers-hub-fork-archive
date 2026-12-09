@@ -1619,6 +1619,73 @@ describe('findAccountIdByCredential 的 provider 字段选择', () => {
     })
     expect(await pool.findAccountIdByCredential('buddy', 'BD-TOKEN')).toBe('buddy-4')
   })
+
+  it('相同 provider + token 第二次命中缓存，不再触发凭据扫描', async () => {
+    const ctx = createMockContext()
+    const pool = new AccountPool(ctx as never)
+    await ctx.credentials.set(credentialRef('BUDDY_CACHE_A'), JSON.stringify({ access_token: 'SHARED' }))
+    await ctx.credentials.set(credentialRef('BUDDY_CACHE_B'), JSON.stringify({ access_token: 'OTHER' }))
+    await pool.addAccount({
+      id: 'buddy-cache-a', provider: 'buddy', nickname: 'A', enabled: true,
+      credentialRef: 'BUDDY_CACHE_A', createdAt: Date.now(), refreshable: true,
+    })
+    await pool.addAccount({
+      id: 'buddy-cache-b', provider: 'buddy', nickname: 'B', enabled: true,
+      credentialRef: 'BUDDY_CACHE_B', createdAt: Date.now(), refreshable: true,
+    })
+    const resolveSpy = vi.spyOn(ctx.credentials, 'resolve')
+
+    expect(await pool.findAccountIdByCredential('buddy', 'SHARED')).toBe('buddy-cache-a')
+    const callsAfterFirst = resolveSpy.mock.calls.length
+    expect(callsAfterFirst).toBeGreaterThan(0)
+    expect(await pool.findAccountIdByCredential('buddy', 'SHARED')).toBe('buddy-cache-a')
+    expect(resolveSpy.mock.calls.length, '第二次必须直接命中缓存').toBe(callsAfterFirst)
+  })
+
+  it('账号池写入后清空反查缓存，重查能拿到新结果', async () => {
+    const ctx = createMockContext()
+    const pool = new AccountPool(ctx as never)
+    await ctx.credentials.set(credentialRef('BUDDY_INVALIDATE_A'), JSON.stringify({ access_token: 'SHARED' }))
+    await ctx.credentials.set(credentialRef('BUDDY_INVALIDATE_B'), JSON.stringify({ access_token: 'SHARED' }))
+    await pool.addAccount({
+      id: 'buddy-invalidate-a', provider: 'buddy', nickname: 'A', enabled: true,
+      credentialRef: 'BUDDY_INVALIDATE_A', createdAt: Date.now(), refreshable: true,
+    })
+    await pool.addAccount({
+      id: 'buddy-invalidate-b', provider: 'buddy', nickname: 'B', enabled: true,
+      credentialRef: 'BUDDY_INVALIDATE_B', createdAt: Date.now(), refreshable: true,
+    })
+    const resolveSpy = vi.spyOn(ctx.credentials, 'resolve')
+    expect(await pool.findAccountIdByCredential('buddy', 'SHARED')).toBe('buddy-invalidate-a')
+    const callsAfterFirst = resolveSpy.mock.calls.length
+
+    await pool.updateAccount('buddy-invalidate-a', { enabled: false })
+    expect(await pool.findAccountIdByCredential('buddy', 'SHARED')).toBe('buddy-invalidate-b')
+    expect(resolveSpy.mock.calls.length, '写入后必须重新扫描，不能返回已停用账号').toBeGreaterThan(callsAfterFirst)
+  })
+
+  it('未命中不缓存空结果，同 token 会重扫且账号入库后能查到', async () => {
+    const ctx = createMockContext()
+    const pool = new AccountPool(ctx as never)
+    await ctx.credentials.set(credentialRef('BUDDY_NEGATIVE_A'), JSON.stringify({ access_token: 'OTHER' }))
+    await pool.addAccount({
+      id: 'buddy-negative-a', provider: 'buddy', nickname: 'A', enabled: true,
+      credentialRef: 'BUDDY_NEGATIVE_A', createdAt: Date.now(), refreshable: true,
+    })
+    const resolveSpy = vi.spyOn(ctx.credentials, 'resolve')
+
+    expect(await pool.findAccountIdByCredential('buddy', 'LATER')).toBe('')
+    const callsAfterFirstMiss = resolveSpy.mock.calls.length
+    expect(await pool.findAccountIdByCredential('buddy', 'LATER')).toBe('')
+    expect(resolveSpy.mock.calls.length, '空结果不得被缓存').toBeGreaterThan(callsAfterFirstMiss)
+
+    await ctx.credentials.set(credentialRef('BUDDY_NEGATIVE_B'), JSON.stringify({ access_token: 'LATER' }))
+    await pool.addAccount({
+      id: 'buddy-negative-b', provider: 'buddy', nickname: 'B', enabled: true,
+      credentialRef: 'BUDDY_NEGATIVE_B', createdAt: Date.now(), refreshable: true,
+    })
+    expect(await pool.findAccountIdByCredential('buddy', 'LATER')).toBe('buddy-negative-b')
+  })
 })
 
 describe('pruneAccountsWithForeignDomain', () => {

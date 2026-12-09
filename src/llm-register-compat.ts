@@ -348,6 +348,8 @@ export async function* recordThroughStream(
    * 口径），详见 `src/token-ledger.ts` 的 `ttftMs` 字段注释 —— 不要照抄「口径一致」。
    */
   let ttftMs = 0
+  /** 首个内容帧的到达时刻（相位拆分的分子之一；0 = 尚无内容帧）。 */
+  let firstContentAt = 0
   /**
    * 账号归属存于本次流独立上下文。流开始前读取 provider 全局值可能拿到
    * 并发请求的账号，因此只接受适配器推进当前流时回报的账号。
@@ -370,7 +372,10 @@ export async function* recordThroughStream(
       errorBodyStore,
     )) {
       // 结构帧和 usage 只携带元数据，不代表模型已开始输出内容。
-      if (ttftMs === 0 && isContentChunk(chunk)) ttftMs = Date.now() - meta.startedAt
+      if (ttftMs === 0 && isContentChunk(chunk)) {
+        firstContentAt = Date.now()
+        ttftMs = firstContentAt - meta.startedAt
+      }
       if (
         typeof chunk === 'object' && chunk !== null
         && (chunk as { type?: unknown }).type === 'usage'
@@ -439,6 +444,14 @@ export async function* recordThroughStream(
       ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
       // 首字用时（0 = 无任何块 → recordTokenUsage 内省略该字段）
       ...(ttftMs > 0 ? { ttftMs } : {}),
+      // 相位拆分：插件前置 = 首发 fetch − 发起；上游首字 = 首内容帧 − 末发 fetch。
+      // 未接 markLedgerDispatch 打点的适配器两字段都不出现（不可测 ≠ 0ms）。
+      ...(accountContext.firstDispatchAt !== undefined
+        ? { preflightMs: accountContext.firstDispatchAt - meta.startedAt }
+        : {}),
+      ...(accountContext.lastDispatchAt !== undefined && firstContentAt > 0
+        ? { upstreamTtftMs: firstContentAt - accountContext.lastDispatchAt }
+        : {}),
       durationMs: Date.now() - meta.startedAt,
       ...(failure !== undefined ? { error: failure } : {}),
       /**

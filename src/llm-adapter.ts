@@ -54,7 +54,7 @@ import {
   registerAdapterIdempotent,
 } from './llm-register-compat.js'
 import { CODEARTS_PROVIDER, codeartsAcceptsImage, codeartsVisionModel } from './codearts-vision.js'
-import { reportLedgerAccount } from './token-ledger.js'
+import { reportLedgerAccount, markLedgerDispatch } from './token-ledger.js'
 import { readCacheTokenCount } from './cache-token-count.js'
 
 export const CHAT_API_BASE = 'https://snap-access.cn-north-4.myhuaweicloud.com/api/v2'
@@ -3069,6 +3069,7 @@ export class CodeArtsAdapter extends LlmAdapter {
       headers.set('Session-Id', this.sessionId)
       headers.set('lang', 'en')
 
+      markLedgerDispatch()
       response = await this.fetchImpl(url, {
         method: 'POST',
         headers,

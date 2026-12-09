@@ -357,6 +357,25 @@ describe('createCredentialResolver · 骨架 C（buddy 协议分档）', () => {
     expect(reports).toEqual(['a1'])
   })
 
+  it.each([
+    { branch: '免费', free: true, expected: { free: true } },
+    { branch: '付费', free: false, expected: { paid: true } },
+  ])('同一 resolveCredential 调用内 isFreeModel 仅调用 1 次，$branch分支选号结果不变', async ({ free, expected }) => {
+    let isFreeModelCalls = 0
+    const resolve = make({
+      pool: poolOf(ENTRIES, { R1: '{}' }),
+      selector: fakeSelector({ pick: PICK_A1 }),
+      readCredential: async (ref) => ref === 'R1' ? expected : undefined,
+      isFreeModel: async () => {
+        isFreeModelCalls += 1
+        return free
+      },
+    })
+
+    expect(await resolve('m')).toEqual(expected)
+    expect(isFreeModelCalls).toBe(1)
+  })
+
   it('★★ 免费路径的选择器抛错 ⇒ 回落原顺序（不能把免费路径打死）', async () => {
     const resolve = make({
       pool: poolOf(ENTRIES, { R1: '{}' }),

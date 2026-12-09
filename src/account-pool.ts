@@ -42,6 +42,9 @@ declare module '@deepseek-ai/cordis' {
  */
 const EMPTY_MODEL_SET: ReadonlySet<string> = new Set<string>()
 
+/** 凭据反查缓存上限；token 轮换会持续产生新 key，必须有界。 */
+const CREDENTIAL_ACCOUNT_CACHE_LIMIT = 512
+
 /**
  * 归一化「子代理分配表」（provider → sessionId → 分配）。
  *
@@ -379,6 +382,11 @@ export class AccountPool {
    * 都没有）。因此首次载入后，这份副本即为唯一读源。
    */
   private cache: ProviderAccountEntry[] = []
+  /**
+   * `provider\0identity → accountId` 的正向反查缓存（FIFO，上限 512 条）。
+   * 只缓存成功结果；账号列表写入时整体失效。
+   */
+  private readonly accountIdByCredentialCache = new Map<string, string>()
   /**
    * 模型黑名单的**权威进程内副本**（与 {@link cache} 同理：载入一次后即以
    * 本副本为准）。
@@ -925,6 +933,7 @@ export class AccountPool {
       )
     }
     this.cache = deduped
+    this.accountIdByCredentialCache.clear()
     this.loaded = true
     if (this.store.kind === 'memory') {
       this.ctx.logger?.warn?.('[jet-hub] 无持久化后端，账号变更未落盘')
@@ -3271,6 +3280,9 @@ export class AccountPool {
    */
   async findAccountIdByCredential(provider: string, identity: string): Promise<string> {
     if (identity.length === 0) return ''
+    const cacheKey = `${provider}\u0000${identity}`
+    const cached = this.accountIdByCredentialCache.get(cacheKey)
+    if (cached !== undefined) return cached
     // 凭据中的唯一标识字段：CodeBuddy 系（buddy / workbuddy）用 access_token，
     // CodeArts 用 access_key_id。选错字段会导致匹配恒失败，限流记录无法归属账号。
     const identifierKey = provider === 'codearts' ? 'access_key_id' : 'access_token'
@@ -3278,7 +3290,18 @@ export class AccountPool {
       if (entry.provider !== provider || !entry.enabled) continue
       const resolved = await this.resolveCredentialByRef(entry.credentialRef)
       if (resolved === undefined) continue
-      if (resolved[identifierKey] === identity) return entry.id
+      if (resolved[identifierKey] === identity) {
+        // 空 id 与未命中一样返回 ''，但绝不缓存空结果。
+        if (entry.id.length > 0) {
+          if (!this.accountIdByCredentialCache.has(cacheKey)
+            && this.accountIdByCredentialCache.size >= CREDENTIAL_ACCOUNT_CACHE_LIMIT) {
+            const oldest = this.accountIdByCredentialCache.keys().next().value
+            if (oldest !== undefined) this.accountIdByCredentialCache.delete(oldest)
+          }
+          this.accountIdByCredentialCache.set(cacheKey, entry.id)
+        }
+        return entry.id
+      }
     }
     return ''
   }
@@ -4575,6 +4598,7 @@ export class AccountPool {
       )
     }
     this.cache = next
+    this.accountIdByCredentialCache.clear()
     this.modelCache = sanitizeDisabledModels(disabledModels)
     /**
      * ⚠️⚠️ **导入备份 ⇒ 清空「供应商关闭意图」**（Gitee issue IKP8OF）。

@@ -20,7 +20,6 @@ import { registerClineLlm } from './cline-adapter.js'
 import { registerLoomyLlm, parseLoomyRemoteModels } from './loomy-adapter.js'
 import { registerRaccoonLlm } from './raccoon-adapter.js'
 import { CODEARTS_CREDENTIAL_REF, CodeArtsAuth } from './service.js'
-import { fetchCodeArtsAccountInfoDetailed } from './codearts-credits.js'
 import { isRemoteCatalogComplete } from './models.js'
 import { isBuddyCatalogComplete } from './buddy-oauth.js'
 import { BUDDY_CREDENTIAL_REF, BuddyAuth, createPoolRefresh } from './buddy-auth.js'
@@ -30,7 +29,6 @@ import { TraeAuth } from './trae-auth.js'
 import { ClineAuth } from './cline-auth.js'
 import { LoomyAuth } from './loomy-auth.js'
 import { RaccoonAuth } from './raccoon-auth.js'
-import { fetchRaccoonCreditBalance } from './raccoon-credits.js'
 import { LOOMY } from './loomy-product.js'
 import { LoomyBalanceSelector } from './loomy-balance-selector.js'
 import { RACCOON, type RaccoonProduct } from './raccoon-product.js'
@@ -245,7 +243,7 @@ import { QwenworkAdapter, registerQwenworkLlm, type QwenworkSlot } from './qwenw
 import { QWENWORK_INTL, type QwenworkProduct } from './qwenwork-product.js'
 // ⚠️ 「锁定长期积分」的**执行路径**：余额分档选号 + 按原因分流的报错文案。
 //    没有这两个 import 就只剩一个空按钮（见 `qwenwork-lock.ts` 模块头）。
-import { fetchQwenworkBalanceForLock, qwenworkLockedError } from './qwenwork-lock.js'
+import { qwenworkLockedError } from './qwenwork-lock.js'
 import { type QwenworkCredential } from './qwenwork.js'
 // MonkeyCode（`monkeycode` / `monkeycodeintl`，2026-11-02）：**本 fork 独有**。
 // 无 OAuth，但**主路径是浏览器登录**（`loginViaBrowser()` 开窗读 cookie；四审
@@ -1602,9 +1600,11 @@ export function apply(ctx: Context): void {
   // 校验（只摘自己的），并顺带 `flush` 当前这份数据。
   const tokenLedgerStore = createTokenLedgerStore(ctx)
   const detachTokenLedger = attachTokenLedgerStore(tokenLedgerStore)
-  ctx.effect(() => () => {
+  ctx.effect(() => async () => {
     try {
-      tokenLedgerStore.flush()
+      // ⚠️ **必须 await**：异步 flush 后若不等待，优雅 dispose 会丢掉最后 1 秒计数
+      // （旧同步 flush 是保证刷完的，不能因异步化而退化这个保证）。
+      await tokenLedgerStore.flush()
     } finally {
       detachTokenLedger()
     }
@@ -2271,13 +2271,20 @@ export function apply(ctx: Context): void {
         return undefined
       }
     },
-    fetchBalance: async (credential) => {
-      const result = await fetchCodeArtsAccountInfoDetailed(credential as CodeArtsCredential)
-      if (!result.ok) return null
-      /** ⚠️ Token 计费 / 非积分账户**没有余额概念** ⇒ `null`（不是 0）。 */
-      if (!result.info.isCreditPackage) return null
-      return result.info.credit ?? null
-    },
+    /**
+     * ★★★ **选号走共享余额缓存（SWR + 60s 后台刷新）**—— 与 buddy/workbuddy
+     * 2026-12-02 同款修法（见 `buddyBalanceFetch` 注释的三条不变量）。
+     *
+     * 原实现直连上游（`fetchCodeArtsAccountInfoDetailed`）：选择器 60s 缓存一过期，
+     * 就在**请求路径**上 `Promise.all` 并发打 N 个余额请求，直接加在首字时间上。
+     *
+     * 共享缓存的后台刷新器本就逐账号覆盖全池（含本家）⇒ 读侧命中即返
+     *（陈旧值照用，排序只需要相对档位），**只有真冷启动才回源一次**。
+     * ⚠️ 「Token 计费 / 非积分账户没有余额概念 ⇒ null」的语义由积分表
+     * `fetchBalanceDetailed` 的 `fail(...)` → `readOne` 记 error → 此处回 `null`
+     * 保持（与改前一致），不要改回直连。
+     */
+    fetchBalance: buddyBalanceFetch('codearts') as never,
   })
   /**
    * ★ **codearts 锁定态的无可用账号错误**（2026-12-01）。
@@ -2324,8 +2331,14 @@ export function apply(ctx: Context): void {
         return undefined
       }
     },
-    fetchBalance: async (credential, product) =>
-      fetchRaccoonCreditBalance(product, credential, undefined, { includeExpiry: true }),
+    /**
+     * ★★★ **选号走共享余额缓存（SWR + 60s 后台刷新）**—— 与 buddy/workbuddy
+     * 2026-12-02 同款修法（见 `buddyBalanceFetch`）。原先直连上游
+     *（`fetchRaccoonCreditBalance`，`includeExpiry: true`），缓存过期即在请求路径
+     * 并发打 N 个余额请求、加首字延迟。共享缓存刷新器本就覆盖全池，读侧命中即返；
+     * 逐笔到期（includeExpiry）由积分表 `fetchBalanceDetailed` 同口径提供，不退化。
+     */
+    fetchBalance: buddyBalanceFetch('raccoon') as never,
   })
   /**
    * ★ **raccoon 锁定态的无可用账号错误**（2026-12-01）。
@@ -5976,10 +5989,16 @@ export function apply(ctx: Context): void {
      * ⚠️ 不注入 `ctx.fetch`：本家不按出口 IP 分流，用全局 fetch 即可
      * （与 magicrew / baizhi 同款；只有 qoder / minimax 那类按账号换出口的才需要）。
      */
-    fetchBalance: async (credential, product) => await fetchQwenworkBalanceForLock(
-      credential,
-      product,
-    ),
+    /**
+     * ★★★ **选号走共享余额缓存（SWR + 60s 后台刷新）**—— 与 buddy/workbuddy
+     * 2026-12-02 同款修法（见 `buddyBalanceFetch`）。原先直连上游
+     *（`fetchQwenworkBalanceForLock` → `GET /user/wallets`）：本机 35 个启用账号，
+     * 选择器 60s 缓存一过期就在**请求路径**上 `Promise.all` 打 35 个境外余额请求，
+     * 等最慢一个才选号 ⇒ 直接加在首字时间上（本次优化的最大头）。
+     * 共享缓存刷新器本就覆盖全池（含本家）⇒ 读侧命中即返（陈旧值照用，
+     * 排序只需相对档位），只有真冷启动才回源一次；锁定语义不变（查不到仍报错）。
+     */
+    fetchBalance: buddyBalanceFetch('qwenworkintl') as never,
   })
   /**
    * ⚠️ **具名函数而不是内联箭头**：`slots` 与 `fetchSlots` 要共用同一份选号逻辑，

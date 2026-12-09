@@ -68,7 +68,7 @@ import { createBlankReasoningSuppressor, createDsmlMarkerNormalizer, createReaso
 import {
   registerAdapterIdempotent,
 } from './llm-register-compat.js'
-import { reportLedgerAccount } from './token-ledger.js'
+import { reportLedgerAccount, markLedgerDispatch } from './token-ledger.js'
 import { planSessionTitleThinking } from './session-title.js'
 // ⚠️ 腾讯系内容级风控的指纹改写 —— 与 **OpenAI 网关**共用同一份真相源
 // （`src/openai-gateway/tencent-fingerprint.ts`）。该模块**零 import**，
@@ -4267,6 +4267,7 @@ export class BuddyAdapter extends LlmAdapter {
     // 但 Headers 键大小写不敏感，set 能正常覆盖）。
     headers.set('User-Agent', resolveUserAgent(this.product, options.model))
     try {
+      markLedgerDispatch()
       return await this.fetchImpl(`${this.product.endpoint}/v2/chat/completions`, {
         method: 'POST',
         headers,

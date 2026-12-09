@@ -808,14 +808,14 @@ export function createCredentialResolver<TCredential>(
      */
 
     /**
-     * ⚠️ **自己求值「是否免费模型」**，不依赖 buddy 分支内的 `free`。
+     * ⚠️ 在统一入口求值「是否免费模型」，结果同时供子代理首次块与 buddy 分支复用。
      *
      * 约束见下方首次块的注释：免费模型不写起点，而无档位 provider 的
      * `plan` 是 `undefined`（没有 `isFreeModel`）⇒ 视为「非免费」照常算。
      *
      * ⚠️ 类型窄化：`isFreeModel` 只有 `kind === 'buddy'` 的 plan 上才有。
      */
-    const firstFree = plan?.kind === 'buddy' ? await plan.isFreeModel(modelId) : false
+    const free = plan?.kind === 'buddy' ? await plan.isFreeModel(modelId) : false
 
     /**
      * ├── 2026-11-30 修复 **「首轮不写起点」**
@@ -862,7 +862,7 @@ export function createCredentialResolver<TCredential>(
       })
     }
 
-    if (firstFree !== true && shouldDecideSubagentStartOnFirstUse({
+    if (free !== true && shouldDecideSubagentStartOnFirstUse({
       sessionId,
       setting: deps.pool.subagentRotationFor?.(providerId),
       hasAssignment: sessionId !== undefined
@@ -1006,12 +1006,10 @@ export function createCredentialResolver<TCredential>(
     }
 
     if (plan?.kind === 'buddy') {
-      // ⚠️ `isFreeModel` **先于**候选构造求值：与旧闭包「在 options 字面量里
-      //    await」的时序一致（它可能触发远端目录拉取，放到候选之后会把
-      //    「先拉目录、再筛候选」这个顺序反过来）。
+      // ⚠️ `free` 已在候选构造前求值，同一次调用只 await 一次 `isFreeModel`。
+      //    不跨请求缓存：目录后台刷新后，下一次调用仍会重新求值。
       // ⚠️ 字段现为**必填**（`NO_FREE_MODEL` 是「本家无免费模型」的显式表态），
       //    故不再需要 `=== undefined` 兜底 —— 那种兜底正是 Qoder 漏接三周的遮掩。
-      const free = await plan.isFreeModel(modelId)
 
       const candidates = candidatesOf(deps.pool, providerId, modelId)
 

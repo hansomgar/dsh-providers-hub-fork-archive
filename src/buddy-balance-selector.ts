@@ -352,6 +352,8 @@ export class BuddyBalanceSelector<
   TCredential = BuddyCredential,
 > {
   private readonly cache = new Map<string, CacheEntry>()
+  /** 同账号进行中的余额查询；无论成败都清表，失败不能成为单向门。 */
+  private readonly inflight = new Map<string, Promise<BuddyAccountBalanceEntry>>()
 
   constructor(private readonly deps: BuddySelectionDeps<TProduct, TCredential>) {}
 
@@ -677,9 +679,20 @@ export class BuddyBalanceSelector<
       }
     }
 
-    const source = await this.fetchSource(account)
-    this.cache.set(account.id, { at: now, source })
-    return this.classify(account.id, source, now)
+    const pending = this.inflight.get(account.id)
+    if (pending !== undefined) return await pending
+
+    const request = (async (): Promise<BuddyAccountBalanceEntry> => {
+      const source = await this.fetchSource(account)
+      this.cache.set(account.id, { at: now, source })
+      return this.classify(account.id, source, now)
+    })()
+    this.inflight.set(account.id, request)
+    try {
+      return await request
+    } finally {
+      this.inflight.delete(account.id)
+    }
   }
 
   /**

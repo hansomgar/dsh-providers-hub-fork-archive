@@ -165,7 +165,11 @@ describe('② 契约层：消费侧不再为 undefined 兜底', () => {
     const code = readSrc('credential-resolver.ts')
     // 变异：把 `const free = await plan.isFreeModel(modelId)` 改回
     // `plan.isFreeModel === undefined ? false : await plan.isFreeModel(modelId)` ⇒ 红。
-    expect(code).toContain('const free = await plan.isFreeModel(modelId)')
+    // ⚠️ 判据是「**直接 await 调用**」，不是某一行的字面形状：
+    // 2026-12-08 去重后统一成 `const free = plan?.kind === 'buddy' ? await plan.isFreeModel(modelId) : false`
+    // —— 对 buddy plan 仍是**直接调用**（缺方法即 TypeError 崩溃），`plan?.kind` 只挡
+    // 「plan 非 buddy」，不是「isFreeModel 缺失」的静默兜底，语义与原文一致。
+    expect(code).toContain('await plan.isFreeModel(modelId)')
     expect(code, '不得再为可选字段兜底').not.toContain('plan.isFreeModel === undefined')
   })
 

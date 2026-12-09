@@ -41,7 +41,7 @@
  * 用户「看看历史」的诉求远小于无限增长的文件。
  */
 
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, promises as fsp } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
@@ -118,8 +118,14 @@ export interface TokenLedgerStore {
   append(entry: import('./token-ledger.js').TokenLedgerEntry): void
   /** 删除指定 UTC+8 日键的历史累计；同步落盘，其他日期不变。 */
   deleteDay(day: string): boolean
-  /** 立即落盘（dispose / 测试用；正常路径靠节流自动刷）。 */
-  flush(): void
+  /**
+   * 立即落盘（dispose / 测试用；正常路径靠节流自动刷）。
+   *
+   * ⚠️ **异步**：磁盘 IO（read-merge-write + fsync + rename）走下 `fs.promises`，
+   * 不在事件循环上同步阻塞（旧实现每 1s 一次全量读改写，实测 ~132ms 卡事件循环，
+   * 会让所有并发请求的帧交付抖动）。`deleteDay` 是用户偶发动作，保留同步签名。
+   */
+  flush(): Promise<void>
 }
 
 /** 淘汰过老日键后的浅拷贝（不改调用方的表）。 */
@@ -151,7 +157,7 @@ class MemoryLedgerStore implements TokenLedgerStore {
     return this.days.delete(day)
   }
 
-  flush(): void {
+  async flush(): Promise<void> {
     // 内存后端无盘可落。
   }
 }
@@ -195,51 +201,69 @@ class FileLedgerStore implements TokenLedgerStore {
    * ⚠️ `deleteDay` 与 `flush` 共用它，**不再**有「只读检查」式的旁路参数 ——
    * 那样会让「检查」带破坏性副作用（历史教训见 `deleteDay` 的长注释）。
    */
-  private readFile(): TokenLedgerDayMap {
+  /** 把账本 JSON 文本解析成日聚合表（纯函数；sync/async 读共用一份判据）。 */
+  private parseDocument(text: string): TokenLedgerDayMap {
     const out: TokenLedgerDayMap = new Map()
+    const parsed = JSON.parse(text) as unknown
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      throw new Error('账本根节点不是对象')
+    }
+    const record = parsed as { days?: unknown }
+    if (typeof record.days !== 'object' || record.days === null || Array.isArray(record.days)) {
+      throw new Error('账本缺少有效的 days 对象')
+    }
+    for (const [day, rawBuckets] of Object.entries(record.days as Record<string, unknown>)) {
+      if (!isValidTokenLedgerDayKey(day)) continue
+      if (typeof rawBuckets !== 'object' || rawBuckets === null || Array.isArray(rawBuckets)) continue
+      const bucketList = rawBuckets as Record<string, unknown>
+      const target = new Map<string, TokenLedgerDayBucket>()
+      for (const [key, rawBucket] of Object.entries(bucketList)) {
+        if (parseDayBucketKey(key) === undefined || typeof rawBucket !== 'object' || rawBucket === null || Array.isArray(rawBucket)) continue
+        const b = rawBucket as Record<string, unknown>
+        // 数值字段统一校验（手工编辑/旧版本的脏数据不致命，也不能让负值污染汇总）。
+        target.set(key, {
+          requests: storedNumber(b.requests),
+          reportedRequests: storedNumber(b.reportedRequests),
+          inputTokens: storedNumber(b.inputTokens),
+          outputTokens: storedNumber(b.outputTokens),
+          cacheReadTokens: storedNumber(b.cacheReadTokens),
+          cacheWriteTokens: storedNumber(b.cacheWriteTokens),
+          reasoningTokens: storedNumber(b.reasoningTokens),
+          errors: storedNumber(b.errors),
+          // Σ/份数（第 3 期均值）：旧文档没这些键 → 0（等价于无样本）。
+          ttftSumMs: storedNumber(b.ttftSumMs),
+          ttftCount: storedNumber(b.ttftCount),
+          // 相位拆分（第 5 期）：旧文档没这些键 → 0（等价于无样本）。
+          preflightSumMs: storedNumber(b.preflightSumMs),
+          preflightCount: storedNumber(b.preflightCount),
+          upstreamTtftSumMs: storedNumber(b.upstreamTtftSumMs),
+          upstreamTtftCount: storedNumber(b.upstreamTtftCount),
+          tpsSum: storedNumber(b.tpsSum, false),
+          tpsCount: storedNumber(b.tpsCount),
+          tpsHistogram: readTpsHistogram(b.tpsHistogram),
+        })
+      }
+      out.set(day, target)
+    }
+    return out
+  }
+
+  /** 损坏文件的备份目标路径（`-1`/`-2` 后缀去重；sync/async 读共用）。 */
+  private corruptBackupPath(): string {
+    const backupStamp = Date.now()
+    let backupPath = `${this.path}.corrupt-${backupStamp}`
+    for (let suffix = 1; existsSync(backupPath); suffix++) backupPath = `${this.path}.corrupt-${backupStamp}-${suffix}`
+    return backupPath
+  }
+
+  /** 同步读盘（构造 / deleteDay 用；用户偶发动作，非每秒热路径）。 */
+  private readFile(): TokenLedgerDayMap {
     try {
-      if (!existsSync(this.path)) return out
-      const parsed = JSON.parse(readFileSync(this.path, 'utf-8')) as unknown
-      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-        throw new Error('账本根节点不是对象')
-      }
-      const record = parsed as { days?: unknown }
-      if (typeof record.days !== 'object' || record.days === null || Array.isArray(record.days)) {
-        throw new Error('账本缺少有效的 days 对象')
-      }
-      for (const [day, rawBuckets] of Object.entries(record.days as Record<string, unknown>)) {
-        if (!isValidTokenLedgerDayKey(day)) continue
-        if (typeof rawBuckets !== 'object' || rawBuckets === null || Array.isArray(rawBuckets)) continue
-        const bucketList = rawBuckets as Record<string, unknown>
-        const target = new Map<string, TokenLedgerDayBucket>()
-        for (const [key, rawBucket] of Object.entries(bucketList)) {
-          if (parseDayBucketKey(key) === undefined || typeof rawBucket !== 'object' || rawBucket === null || Array.isArray(rawBucket)) continue
-          const b = rawBucket as Record<string, unknown>
-          // 数值字段统一校验（手工编辑/旧版本的脏数据不致命，也不能让负值污染汇总）。
-          target.set(key, {
-            requests: storedNumber(b.requests),
-            reportedRequests: storedNumber(b.reportedRequests),
-            inputTokens: storedNumber(b.inputTokens),
-            outputTokens: storedNumber(b.outputTokens),
-            cacheReadTokens: storedNumber(b.cacheReadTokens),
-            cacheWriteTokens: storedNumber(b.cacheWriteTokens),
-            reasoningTokens: storedNumber(b.reasoningTokens),
-            errors: storedNumber(b.errors),
-            // Σ/份数（第 3 期均值）：旧文档没这些键 → 0（等价于无样本）。
-            ttftSumMs: storedNumber(b.ttftSumMs),
-            ttftCount: storedNumber(b.ttftCount),
-            tpsSum: storedNumber(b.tpsSum, false),
-            tpsCount: storedNumber(b.tpsCount),
-            tpsHistogram: readTpsHistogram(b.tpsHistogram),
-          })
-        }
-        out.set(day, target)
-      }
+      if (!existsSync(this.path)) return new Map()
+      return this.parseDocument(readFileSync(this.path, 'utf-8'))
     } catch (error) {
       // 保留损坏原件，避免后续正常 flush 用空表覆盖，统计问题不阻断启动。
-      const backupStamp = Date.now()
-      let backupPath = `${this.path}.corrupt-${backupStamp}`
-      for (let suffix = 1; existsSync(backupPath); suffix++) backupPath = `${this.path}.corrupt-${backupStamp}-${suffix}`
+      const backupPath = this.corruptBackupPath()
       try {
         if (existsSync(this.path)) renameSync(this.path, backupPath)
       } catch (backupError) {
@@ -252,7 +276,23 @@ class FileLedgerStore implements TokenLedgerStore {
       this.logger?.warn(`[jet-hub] 读取 ${this.path} 失败，已尝试保留损坏文件 ${backupPath}: ${String(error)}`)
       return new Map()
     }
-    return out
+  }
+
+  /** 异步读盘（每秒的 flush 热路径用）：IO 走 fs.promises，不卡事件循环。 */
+  private async readFileAsync(): Promise<TokenLedgerDayMap> {
+    try {
+      if (!existsSync(this.path)) return new Map()
+      return this.parseDocument(await fsp.readFile(this.path, 'utf-8'))
+    } catch (error) {
+      const backupPath = this.corruptBackupPath()
+      try {
+        if (existsSync(this.path)) await fsp.rename(this.path, backupPath)
+      } catch (backupError) {
+        this.logger?.warn(`[jet-hub] 账本损坏且备份失败 ${this.path}: ${String(backupError)}`)
+      }
+      this.logger?.warn(`[jet-hub] 读取 ${this.path} 失败，已尝试保留损坏文件 ${backupPath}: ${String(error)}`)
+      return new Map()
+    }
   }
 
   /** 纯内存读（不碰磁盘）—— 见接口注释。 */
@@ -479,14 +519,12 @@ class FileLedgerStore implements TokenLedgerStore {
     }
     this.timer = setTimeout(() => {
       this.timer = undefined
-      try {
-        this.flush()
-      } finally {
+      void this.flush().finally(() => {
         if (this.dirty) {
           this.dirty = false
           this.scheduleFlush()
         }
-      }
+      })
     }, TOKEN_LEDGER_FLUSH_MS)
     // unref：落盘不该拖住进程退出（守卫：非 Node 环境没有 unref）。
     this.timer.unref?.()
@@ -519,7 +557,7 @@ class FileLedgerStore implements TokenLedgerStore {
    *
    * 增量 = 当前内存值 − 上次落盘时的值（逐字段相减，负数钳到 0 防手工编辑倒挂）。
    */
-  flush(): void {
+  async flush(): Promise<void> {
     let releaseLock: (() => void) | undefined
     try {
       mkdirSync(join(this.path, '..'), { recursive: true })
@@ -538,7 +576,7 @@ class FileLedgerStore implements TokenLedgerStore {
       //
       // ⚠️ `readFile()` 遇损坏会把文件 rename 成 `.corrupt-*` 并返回**空表**，因此
       // 这里读到的 `merged` 可能为空、且主文件此刻可能已不存在。
-      const merged = this.readFile()
+      const merged = await this.readFileAsync()
       /**
        * ## ⚠️⚠️ **为什么「主文件不存在」时仍然只写增量**（有意的取舍，勿改回去）
        *
@@ -615,7 +653,7 @@ class FileLedgerStore implements TokenLedgerStore {
       // 132ms 同步阻塞，且这段代码跑在 setTimeout 回调里 = 阻塞事件循环）。
       if (!hasDelta) return
       // ③ 原子写（淘汰过老日键）
-      this.writeDays(merged)
+      await this.writeDaysAsync(merged)
       // ④ 基线前移（只在写盘成功后）
       //
       // ⚠️ 取**未 prune 的内存全量**（不是「实际写进盘的内容」）：增量口径要求
@@ -633,20 +671,38 @@ class FileLedgerStore implements TokenLedgerStore {
     }
   }
 
-  /** 原子写入指定日表。 */
-  private writeDays(source: TokenLedgerDayMap, applyRetention = true): void {
+  /** 序列化日聚合（prune + JSON；sync/async 写共用一份）。 */
+  private serializeDays(source: TokenLedgerDayMap, applyRetention: boolean): string {
     const days: Record<string, Record<string, unknown>> = {}
     const retained = applyRetention ? pruneDays(source) : source
     for (const [day, buckets] of retained) days[day] = Object.fromEntries(buckets)
+    return JSON.stringify({ schema: SCHEMA, days }, null, 2)
+  }
+
+  /** 同步原子写入（deleteDay 用；用户偶发动作，非每秒热路径）。 */
+  private writeDays(source: TokenLedgerDayMap, applyRetention = true): void {
     const tmp = `${this.path}.${process.pid}.${randomUUID()}.tmp`
     const fd = openSync(tmp, 'w')
     try {
-      writeFileSync(fd, JSON.stringify({ schema: SCHEMA, days }, null, 2), 'utf-8')
+      writeFileSync(fd, this.serializeDays(source, applyRetention), 'utf-8')
       fsyncSync(fd)
     } finally {
       closeSync(fd)
     }
     renameSync(tmp, this.path)
+  }
+
+  /** 异步原子写入（每秒 flush 热路径用）：IO 走 fs.promises，不卡事件循环。 */
+  private async writeDaysAsync(source: TokenLedgerDayMap, applyRetention = true): Promise<void> {
+    const tmp = `${this.path}.${process.pid}.${randomUUID()}.tmp`
+    const handle = await fsp.open(tmp, 'w')
+    try {
+      await handle.writeFile(this.serializeDays(source, applyRetention), 'utf-8')
+      await handle.sync()
+    } finally {
+      await handle.close()
+    }
+    await fsp.rename(tmp, this.path)
   }
 }
 
@@ -678,6 +734,10 @@ function addBucket(
     errors: a.errors + b.errors,
     ttftSumMs: a.ttftSumMs + b.ttftSumMs,
     ttftCount: a.ttftCount + b.ttftCount,
+    preflightSumMs: a.preflightSumMs + b.preflightSumMs,
+    preflightCount: a.preflightCount + b.preflightCount,
+    upstreamTtftSumMs: a.upstreamTtftSumMs + b.upstreamTtftSumMs,
+    upstreamTtftCount: a.upstreamTtftCount + b.upstreamTtftCount,
     tpsSum: a.tpsSum + b.tpsSum,
     tpsCount: a.tpsCount + b.tpsCount,
     tpsHistogram: mergeHistograms(a.tpsHistogram, b.tpsHistogram),
@@ -728,6 +788,10 @@ function subtractBucket(
     errors: diff(current.errors, base.errors),
     ttftSumMs: diff(current.ttftSumMs, base.ttftSumMs),
     ttftCount: diff(current.ttftCount, base.ttftCount),
+    preflightSumMs: diff(current.preflightSumMs, base.preflightSumMs),
+    preflightCount: diff(current.preflightCount, base.preflightCount),
+    upstreamTtftSumMs: diff(current.upstreamTtftSumMs, base.upstreamTtftSumMs),
+    upstreamTtftCount: diff(current.upstreamTtftCount, base.upstreamTtftCount),
     tpsSum: diff(current.tpsSum, base.tpsSum),
     tpsCount: diff(current.tpsCount, base.tpsCount),
     tpsHistogram: mergeHistograms(current.tpsHistogram, base.tpsHistogram, true),
@@ -742,6 +806,8 @@ function isZeroBucket(bucket: TokenLedgerDayBucket): boolean {
     && bucket.cacheReadTokens === 0 && bucket.cacheWriteTokens === 0
     && bucket.reasoningTokens === 0 && bucket.errors === 0
     && bucket.ttftSumMs === 0 && bucket.ttftCount === 0
+    && bucket.preflightSumMs === 0 && bucket.preflightCount === 0
+    && bucket.upstreamTtftSumMs === 0 && bucket.upstreamTtftCount === 0
     && bucket.tpsSum === 0 && bucket.tpsCount === 0
     && Object.values(bucket.tpsHistogram ?? {}).every((count) => count === 0)
 }

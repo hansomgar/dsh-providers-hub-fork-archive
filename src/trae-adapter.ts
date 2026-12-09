@@ -67,7 +67,7 @@ import { createBlankReasoningSuppressor, createDsmlMarkerNormalizer, createReaso
 import {
   registerAdapterIdempotent,
 } from './llm-register-compat.js'
-import { reportLedgerAccount } from './token-ledger.js'
+import { reportLedgerAccount, markLedgerDispatch } from './token-ledger.js'
 import { planSessionTitleThinking } from './session-title.js'
 // ⚠️ `detail` 那条腿**只留一份实现**（`openai-compat.ts`）：本仓库 6 份同义的
 // `errorDetail` 各写一条判据必然漂移（IKLBSH A1）。
@@ -1792,6 +1792,7 @@ export class TraeAdapter extends LlmAdapter {
       traeSOLOHeaders(credential, this.product, true, this.machineIdGeneration()),
     )
     try {
+      markLedgerDispatch()
       return await this.fetchImpl(`${this.product.agentHost}/api/agent/v3/llm_utils_chat`, {
         method: 'POST',
         headers,

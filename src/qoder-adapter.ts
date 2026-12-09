@@ -50,6 +50,7 @@ import { unwrapQoderEnvelopeStream } from './qoder-envelope.js'
 import { applyQoderAlignmentHeaders, withQoderAlignmentHeaders } from './qoder-align.js'
 import { acquireQoderRequest, isQoderSlotBusy, qoderTrafficGuardEnabled } from './qoder-traffic-guard.js'
 import { retryAfterMsFromResponse } from './retry-after.js'
+import { markLedgerDispatch } from './token-ledger.js'
 import { QODER, type QoderFallbackModel, type QoderModelPromotion, type QoderProduct } from './qoder-product.js'
 import {
   nextPromotionEdgeMs,
@@ -3080,6 +3081,7 @@ export class QoderAdapter extends LlmAdapter {
       : undefined
     headerTimer?.unref?.()
     try {
+      markLedgerDispatch()
       return await fetcher(request.url, {
         method: 'POST',
         headers,

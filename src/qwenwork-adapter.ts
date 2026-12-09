@@ -75,7 +75,7 @@ import {
 } from './openai-compat.js'
 import { registerAdapterIdempotent } from './llm-register-compat.js'
 import { isAbortLike } from './aggregate-adapter.js'
-import { reportLedgerAccount } from './token-ledger.js'
+import { reportLedgerAccount, markLedgerDispatch } from './token-ledger.js'
 import { retryAfterMsFromResponse } from './retry-after.js'
 import { buildQwenworkPayload } from './qwenwork-messages.js'
 /**
@@ -985,6 +985,19 @@ export class QwenworkAdapter extends LlmAdapter {
       // Token 账本：回报「本笔请求实际使用的槽」。
       reportLedgerAccount(this.product.id, slot.id)
 
+      /**
+       * ★ **滚动预热**（首字优化，仅 qwenworkintl 有 MaaS 换票这一步）：
+       * 当前槽发起请求时，后台给**下一个未尝试槽**换票。于是 A 用时预热 B、
+       * B 用时预热 C …… 顺序轮换或故障切换时，下一槽的票通常已经就绪。
+       * ⚠️ 只预热一个槽，绝不全池预热；命中缓存时只是内存读取，不多发上游。
+       * ⚠️ fire-and-forget + 独立 60s 超时：主请求结束/取消不影响后台收尾；
+       *    预热失败绝不反噬当前请求（它不是本次可用性的前提）。
+       */
+      const nextSlot = slots.find((candidate) => !tried.has(candidate.id))
+      if (nextSlot !== undefined) {
+        void this.options.mintTicket(nextSlot, AbortSignal.timeout(60_000)).catch(() => {})
+      }
+
       let delivered = false
       try {
         for await (const chunk of this.streamVia(slot, options)) {
@@ -1188,14 +1201,20 @@ export class QwenworkAdapter extends LlmAdapter {
 
   /** 指定槽发一次请求（轮换循环的复用单元）。 */
   protected async *streamVia(slot: QwenworkSlot, options: GenerateOptions): AsyncIterable<StreamChunk> {
+    // ⚠️⚠️ **换票与本地处理并行**（首字优化）：MaaS 换票是网络 RTT，而读图、
+    // 序列化、payload 构造都不依赖票据。先把换票发出去，再做本地工作，
+    // 让两者重叠；最后只在真正需要 `baseUrl` 时才 await。
+    // ⚠️ 提前注册一个忽略型 catch：若读图/序列化先抛错、导致后面不再 await，
+    //    这张在飞的票据也不会变成 unhandled rejection；正常路径下原错误仍会
+    //    在 `await ticketPromise` 处原样抛出（401 自愈链不受影响）。
+    const ticketPromise = this.options.mintTicket(slot, options.signal)
+    void ticketPromise.catch(() => {})
+
     const imageUrls = await this.resolveImageUrls(options.model, options.messages)
     const messages = serializeMessages(
       options.messages as readonly { role: string; content: unknown }[],
       imageUrls,
     )
-
-    // ⚠️⚠️ **这一段是本家与 qiniu 的唯一实质差异**：先换 MaaS 票据。
-    const ticket = await this.options.mintTicket(slot, options.signal)
 
     // ⚠️⚠️ **必须走 `buildQwenworkPayload`，绝不内联拼 body**：
     //    工具 + system 折叠 + max_tokens 守卫三件事都在那个函数里，
@@ -1215,12 +1234,15 @@ export class QwenworkAdapter extends LlmAdapter {
         : {},
     })
 
+    // 本地工作已完成，只在真正需要 `baseUrl` 时等换票结果。
+    const ticket = await ticketPromise
     const url = `${ticket.baseUrl.replace(/\/+$/, '')}/v1/chat/completions`
     /**
      * ⚠️ **推理腿同样走注入点**（2026-12-03）：理由与目录腿相同 ——
      * 裸全局 `fetch` 让「单测不发网络」这条约定形同虚设。
      */
     const doFetch = this.options.fetchImpl ?? fetch
+    markLedgerDispatch()
     const response = await doFetch(url, {
       method: 'POST',
       // ⚠️ 这里用 **MaaS token**，不是登录 token —— 两者不可混用。
