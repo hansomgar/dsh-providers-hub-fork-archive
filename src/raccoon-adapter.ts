@@ -247,6 +247,70 @@ export function raccoonWireThinkingLevel(
 }
 
 /**
+ * ★ **`X-RACCOON-Title` 的取值**：本轮用户提问的前 `maxChars` 个字符。
+ *
+ * ## ⚠️ 这是一个**刻意偏离**官方语义的选择（用户 2026-12-09 确认接受）
+ *
+ * 官方那个头装的是**会话标题**：同一会话内**稳定**，首轮≈首条用户消息原文
+ *（实测 `你好`），之后换成它自己生成的标题（实测 `模型介绍与功能咨询`）。
+ *
+ * 本函数取的是**本轮**提问 ⇒ **每轮都会变**。用户明确要求这样做，
+ * 理由是「总比不发更像官方」。副作用：这个头逐轮抖动（官方不会）。
+ *
+ * ## 取哪一条
+ *
+ * 从**末尾**往前找 `role === 'user'` 的消息，取它的**文本片段**：
+ *  - 字符串内容直接用；数组内容只拼 `type === 'text'` 的 `text`；
+ *  - 图片 / 工具结果等非文本片段**跳过**（它们不该出现在标题里）；
+ *  - 合并空白（换行压成单空格）后 trimmed；
+ *  - **跳过以 `[` 开头的消息** —— DSH 会把运行上下文（如 `[Host UI language…]`、
+ *    `[Host runtime reference…]`）作为 `user` 消息注入，那些不是用户原话，
+ *    当标题会明显不像人写的；
+ *  - 全部候选都为空 ⇒ 返回 `undefined`（调用方**整条头不发**，不发空值）。
+ *
+ * ## 截断按**码点**而不是 UTF-16 单元
+ *
+ * `[...text].slice(0, n)` 才不会把 emoji（代理对）切成半个字符 ——
+ * 半个代理对写进头里就是乱码。
+ */
+export function raccoonTurnTitle(
+  messages: readonly { readonly role: string; readonly content: unknown }[] | undefined,
+  maxChars = 20,
+): string | undefined {
+  if (messages === undefined) return undefined
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i]
+    if (message === undefined || message.role !== 'user') continue
+    const text = raccoonTextOf(message.content)
+    if (text.length === 0) continue
+    /** ⚠️ 跳过 DSH 注入的运行上下文块（`[Host …]` 之类），它们不是用户原话。 */
+    if (text.startsWith('[')) continue
+    const codePoints = [...text]
+    return codePoints.length > maxChars ? codePoints.slice(0, maxChars).join('') : text
+  }
+  return undefined
+}
+
+/** 把一条消息的 `content` 归一成纯文本（只取 `type === 'text'` 的片段）。 */
+function raccoonTextOf(content: unknown): string {
+  if (typeof content === 'string') return raccoonCollapseSpace(content)
+  if (!Array.isArray(content)) return ''
+  const parts: string[] = []
+  for (const part of content) {
+    if (part === null || typeof part !== 'object') continue
+    const record = part as Record<string, unknown>
+    if (record.type !== 'text') continue
+    if (typeof record.text === 'string') parts.push(record.text)
+  }
+  return raccoonCollapseSpace(parts.join(' '))
+}
+
+/** 换行与连续空白压成单空格并 trimmed。 */
+function raccoonCollapseSpace(text: string): string {
+  return text.replace(/\s+/g, ' ').trim()
+}
+
+/**
  * 远端模型条目（已归一）。
  *
  * ⚠️ **单一来源**在 `src/raccoon-auth.ts`（归一发生在那里）。本文件此前**另立**了一份
@@ -1064,14 +1128,22 @@ export class RaccoonAdapter extends LlmAdapter {
      *
      * ⚠️ 中文头值必须用 **latin1 承载**（`Buffer.from(s,'utf8').toString('latin1')`）：
      *   直接传中文会抛 `Cannot convert argument to a ByteString`。
-     *   实测承载后线上字节正确。本函数目前没有中文值（Title 不发），
-     *   但保留这个写法以便将来补 Title。
+     *   实测承载后线上字节正确。**本函数有中文值**：`X-RACCOON-Title`
+     *   取的是用户提问原文（中文），必须走这条承载。
      *
      * ⚠️ 官方**从不发** `X-Org-Code`（两次抓包 167+452 条里 0 次）与
      *   `X-Raccoon-Language` ⇒ 前者仅在确有组织码时补上，后者整条删除。
      */
     const wireHeaders = (): Record<string, string> => {
       const I = RACCOON_CHAT_IDENTITY
+      /**
+       * ★ 官方第 17 个头 `X-RACCOON-Title`。
+       * ⚠️ 取的是**本轮提问前 20 字**（用户要求）⇒ 逐轮变化，
+       *    与官方「会话标题」语义不同，已在 `raccoonTurnTitle` 里说明。
+       * ⚠️ 中文必须走 **latin1 承载**：`fetch` 的头值是 ByteString，
+       *    直接传中文会抛 `Cannot convert argument to a ByteString`。
+       */
+      const title = raccoonTurnTitle(options.messages)
       const headers: Record<string, string> = {
         'Accept-Encoding': I.acceptEncoding,
         Connection: I.connection,
@@ -1088,6 +1160,7 @@ export class RaccoonAdapter extends LlmAdapter {
         'X-Stainless-Async': I.stainlessAsync,
         'X-RACCOON-Session-ID': sessionKey,
         'X-RACCOON-Turn-ID': turnKey,
+        ...(title === undefined ? {} : { 'X-RACCOON-Title': Buffer.from(title, 'utf8').toString('latin1') }),
         'x-client-name': I.clientName,
         'x-client-platform': I.clientPlatform,
         'x-client-version': I.clientVersion,
