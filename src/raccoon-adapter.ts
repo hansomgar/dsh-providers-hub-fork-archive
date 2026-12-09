@@ -50,14 +50,16 @@ import {
   type RaccoonProduct,
 } from './raccoon-product.js'
 /**
- * ★★★ **对话端点走 raw TLS**（2026-12-09 用户要求严格对齐官方桌面端）。
+ * ⚠️ **对话端点用全局 `fetch`**（2026-12-09 用户决定，与其余 provider 一致）。
  *
- * ⚠️ 为什么不用 `fetch`：undici 会**多发** `accept-language: *` / `sec-fetch-mode: cors`
- * 且把 `Connection` 降级、打乱顺序；`node:http` 又发不出中文头值。
- * 只有 raw socket 能做到头名大小写/顺序/UTF-8 字节三者全保真。
- * 证据与三种传输层的对照见 `docs/agent-notes/providers-raccoon-wire-alignment.md`。
+ * 曾有自写 raw TLS 的版本（能复刻官方 26 头的顺序/大小写/中文头值），
+ * 但因**自维护 HTTP 层不稳**（出过「正文随响应头到达读不出」的真缺陷）已移除。
+ * 现在明确接受的偏差：
+ *  - `fetch` 会多发 `accept-language: *` / `sec-fetch-mode: cors`
+ *    （undici 的 fetch 层按 Fetch 规范强制添加，源码级关不掉）；
+ *  - 头名大小写与顺序不保证。
+ * 证据与决策记录见 `docs/agent-notes/providers-raccoon-wire-alignment.md`。
  */
-import { raccoonWireFetch, type RaccoonWireHeader, type RaccoonWireRequest, raccoonOfficialFetch } from './raccoon-wire.js'
 import { projectRequestImage, type ImageRequestTarget } from './image-budget.js'
 import { planSessionTitleThinking } from './session-title.js'
 import { nextPromotionEdgeMs, promotionBadgeFor, raccoonPromotionCandidate } from './model-promotions.js'
@@ -353,13 +355,7 @@ export interface RaccoonAdapterOptions {
   product?: RaccoonProduct
   /** 注入的 fetch（测试用）。 */
   fetchImpl?: typeof fetch
-  /**
-   * ★★★ **对话端点的传输实现**（默认 {@link raccoonWireFetch} = raw TLS）。仅测试注入用。
-   *
-   * ⚠️ 生产**不要**注入它：默认的 raw TLS 才能复刻官方 26 头的顺序、大小写与
-   *    中文头值（`fetch` 三者都做不到）。
-   */
-  wireChat?: (req: RaccoonWireRequest) => Promise<Response>
+/** 注入的 fetch（测试用）。与其余 provider 完全一致。 */
   /**
    * 远端目录**落地后**的通知回调（issue IKJVTF）。
    *
@@ -388,15 +384,6 @@ const RACCOON_MAX_ROTATE = 8
 /** 额度耗尽的冷却兜底：raccoon 的额度错误没有可靠重置字段（与 trae 4008 同形），按日配额记 24h。 */
 const RACCOON_QUOTA_COOLDOWN_MS = 24 * 3_600_000
 /** 429 限流冷却：1 小时（与 trae soft-rate 同档）。 */
-/**
- * ★ 对话的**读空闲**超时（两次 data 之间的最大间隔）。
- *
- * ⚠️ 取官方 `x-stainless-read-timeout: 1200.0` 的**同一个值**：语义也是
- * 「字节间隔」而非总时长。实测 `level_5` 在难题上单次思考可 >200s，
- * 设小了会误杀长思考；设太大则真卡死时要等很久才报错。
- */
-const RACCOON_CHAT_READ_IDLE_MS = 1_200_000
-
 const RACCOON_RATE_LIMIT_COOLDOWN_MS = 3_600_000
 
 /**
@@ -573,15 +560,6 @@ export class RaccoonAdapter extends LlmAdapter {
   private readonly product: RaccoonProduct
   private readonly fetchImpl: typeof fetch
   /**
-   * ★ 调用方是否**显式**注入了 `fetchImpl`（= 测试桩）。
-   *
-   * ⚠️ 生产不注入 ⇒ 对话走 raw TLS（才能复刻官方头序/大小写/中文头值）；
-   *    测试注入桩 ⇒ 对话退化为 fetch，既有用例无需改动。
-   */
-  private readonly fetchStubInjected: boolean
-  /** 对话端点的主机名（从 `apiBase` 取，raw TLS 需要 host 而非 URL）。 */
-  private readonly chatHost: string
-  /**
    * 本适配器实例的**固定**会话 id（`options.sessionId` 缺席时兜底）。
    *
    * ⚠️ 每请求换 uuid 会让上游看到「每句话都是新会话」⇒ 必须实例级固定。
@@ -611,10 +589,7 @@ export class RaccoonAdapter extends LlmAdapter {
   constructor(private readonly options: RaccoonAdapterOptions) {
     super()
     this.product = options.product ?? RACCOON
-    /** ⚠️ 生产默认走 raw TLS（业务端点也要复刻官方头序）；注入桩则原样使用。 */
-    this.fetchImpl = wrapFetchForErrorBody(options.fetchImpl ?? raccoonOfficialFetch)
-    this.fetchStubInjected = options.fetchImpl !== undefined
-    this.chatHost = new URL(this.product.apiBase).hostname
+    this.fetchImpl = wrapFetchForErrorBody(options.fetchImpl ?? fetch)
     this.fallbackIndex = new Map(this.product.fallbackModels.map((model) => [model.id, model]))
     // 目录落地后通知客户端重读（issue IKJVTF 的缺陷①）。
     this.catalogGate = new RemoteCatalogGate(
@@ -692,26 +667,6 @@ export class RaccoonAdapter extends LlmAdapter {
 
   listAllModels(): readonly { id: string; name: string }[] {
     return this.catalog.listAllModels()
-  }
-
-  /**
-   * ★ **测试桩路径**：把有序头降级成 `Record` 交给注入的 `fetch`。
-   *
-   * ⚠️ 只为兼容**既有单测**（它们注入 `fetchImpl` 并断言 URL/body）。
-   * 这条路径**丢**头名大小写与顺序 —— 恰恰是 raw TLS 要保住的东西，
-   * 所以**生产永远不该走到这里**（由 `fetchStubInjected` 闸住）。
-   */
-  private async chatViaFetchStub(request: RaccoonWireRequest): Promise<Response> {
-    const headers: Record<string, string> = {}
-    for (const [name, value] of request.headers) {
-      headers[name] = typeof value === 'string' ? value : Buffer.from(value).toString('utf8')
-    }
-    return await this.fetchImpl(`${this.product.apiBase}${request.path}`, {
-      method: request.method ?? 'POST',
-      headers,
-      ...request.body === undefined ? {} : { body: request.body },
-      ...request.signal === undefined ? {} : { signal: request.signal },
-    })
   }
 
   /**
@@ -977,7 +932,7 @@ export class RaccoonAdapter extends LlmAdapter {
      * ⚠️ 放在**凭据解析之后**（不是之前）：它需要 `access_token`。
      */
     await ensureRaccoonSessionConfirmed(
-      this.product, credential, this.options.fetchImpl ?? raccoonOfficialFetch, options.signal,
+      this.product, credential, this.options.fetchImpl ?? fetch, options.signal,
     )
     /**
      * 当前请求实际使用的账号 id（请求级轮换的记账键）。
@@ -1099,69 +1054,66 @@ export class RaccoonAdapter extends LlmAdapter {
     })
 
     /**
-     * ★★★ **官方 26 头的逐字复刻**（顺序与大小写都照 2026-12-09 抓包）。
+     * 官方头集（内容照 2026-12-09 抓包）。
      *
-     * ⚠️ 三条硬约束：
-     *  1. **顺序有意义**，raw socket 按序写出，不要排序；
-     *  2. **大小写混用**：`X-Stainless-*` / `X-RACCOON-*` 大写，`x-client-*` /
-     *     `x-stainless-*` 小写；
-     *  3. `X-RACCOON-Title` 是**中文** ⇒ 必须传 `Buffer`（UTF-8 原始字节）。
+     * ⚠️ 走 **全局 `fetch`** 之后的已知偏差（用户明确接受）：
+     *   - `fetch` 会**多发** `accept-language: *` / `sec-fetch-mode: cors`
+     *     （undici 的 fetch 层按 Fetch 规范强制添加，**源码级无法关闭**）；
+     *   - `host` / `connection` / `content-length` 会被降成小写，头顺序不保证；
+     *   - `Host` 交给 `fetch` 从 URL 推导，不再手填。
+     *
+     * ⚠️ 中文头值必须用 **latin1 承载**（`Buffer.from(s,'utf8').toString('latin1')`）：
+     *   直接传中文会抛 `Cannot convert argument to a ByteString`。
+     *   实测承载后线上字节正确。本函数目前没有中文值（Title 不发），
+     *   但保留这个写法以便将来补 Title。
      *
      * ⚠️ 官方**从不发** `X-Org-Code`（两次抓包 167+452 条里 0 次）与
-     *   `X-Raccoon-Language` ⇒ 前者仅在确有组织码时补在末尾，后者整条删除。
+     *   `X-Raccoon-Language` ⇒ 前者仅在确有组织码时补上，后者整条删除。
      */
-    const wireHeaders = (): RaccoonWireHeader[] => {
+    const wireHeaders = (): Record<string, string> => {
       const I = RACCOON_CHAT_IDENTITY
-      const headers: RaccoonWireHeader[] = [
-        ['Host', this.chatHost],
-        ['Accept-Encoding', I.acceptEncoding],
-        ['Connection', I.connection],
-        ['Accept', I.accept],
-        ['Content-Type', I.contentType],
-        ['User-Agent', I.userAgent],
-        ['X-Stainless-Lang', I.stainlessLang],
-        ['X-Stainless-Package-Version', I.stainlessPackageVersion],
-        ['X-Stainless-OS', I.stainlessOs],
-        ['X-Stainless-Arch', I.stainlessArch],
-        ['X-Stainless-Runtime', I.stainlessRuntime],
-        ['X-Stainless-Runtime-Version', I.stainlessRuntimeVersion],
-        ['Authorization', `Bearer ${credential?.access_token ?? ''}`],
-        ['X-Stainless-Async', I.stainlessAsync],
-        ['X-RACCOON-Session-ID', sessionKey],
-        ['X-RACCOON-Turn-ID', turnKey],
-        ['x-client-name', I.clientName],
-        ['x-client-platform', I.clientPlatform],
-        ['x-client-version', I.clientVersion],
-        ['x-client-os-version', raccoonOsVersion()],
-        ['x-client-channel', I.clientChannel],
-        ['X-Stainless-Raw-Response', I.stainlessRawResponse],
-        ['x-stainless-retry-count', I.stainlessRetryCount],
-        ['x-stainless-read-timeout', I.stainlessReadTimeout],
-      ]
-      // ⚠️ 官方顺序里 X-RACCOON-Title 紧跟 Turn-ID（第 17 位）。
+      const headers: Record<string, string> = {
+        'Accept-Encoding': I.acceptEncoding,
+        Connection: I.connection,
+        Accept: I.accept,
+        'Content-Type': I.contentType,
+        'User-Agent': I.userAgent,
+        'X-Stainless-Lang': I.stainlessLang,
+        'X-Stainless-Package-Version': I.stainlessPackageVersion,
+        'X-Stainless-OS': I.stainlessOs,
+        'X-Stainless-Arch': I.stainlessArch,
+        'X-Stainless-Runtime': I.stainlessRuntime,
+        'X-Stainless-Runtime-Version': I.stainlessRuntimeVersion,
+        Authorization: `Bearer ${credential?.access_token ?? ''}`,
+        'X-Stainless-Async': I.stainlessAsync,
+        'X-RACCOON-Session-ID': sessionKey,
+        'X-RACCOON-Turn-ID': turnKey,
+        'x-client-name': I.clientName,
+        'x-client-platform': I.clientPlatform,
+        'x-client-version': I.clientVersion,
+        'x-client-os-version': raccoonOsVersion(),
+        'x-client-channel': I.clientChannel,
+        'X-Stainless-Raw-Response': I.stainlessRawResponse,
+        'x-stainless-retry-count': I.stainlessRetryCount,
+        'x-stainless-read-timeout': I.stainlessReadTimeout,
+      }
       const orgCode = credential?.office_identity ?? ''
-      if (orgCode.length > 0 && orgCode !== 'personal') headers.push(['X-Org-Code', orgCode])
+      if (orgCode.length > 0 && orgCode !== 'personal') headers['X-Org-Code'] = orgCode
       return headers
     }
 
-    /** 发送一次 chat 请求。 */
+    /** 发送一次 chat 请求（**全局 `fetch`**，与其余 provider 一致）。 */
     const send = async (): Promise<Response> => {
-      const request: RaccoonWireRequest = {
-        host: this.chatHost,
-        path: `${this.product.llmApiPrefix}/chat/completions`,
-        headers: wireHeaders(),
-        body: buildBody(),
-        ...options.signal === undefined ? {} : { signal: options.signal },
-        readIdleTimeoutMs: RACCOON_CHAT_READ_IDLE_MS,
-      }
       try {
-        if (this.options.wireChat !== undefined) return await this.options.wireChat(request)
-        /**
-         * ⚠️ **测试桩路径**：调用方显式注入了 `fetchImpl` ⇒ 退化为 fetch。
-         * 生产（未注入）才走 raw TLS —— 那才能复刻头序/大小写/中文头值。
-         */
-        if (this.fetchStubInjected) return await this.chatViaFetchStub(request)
-        return await raccoonWireFetch(request)
+        return await this.fetchImpl(
+          `${this.product.apiBase}${this.product.llmApiPrefix}/chat/completions`,
+          {
+            method: 'POST',
+            headers: wireHeaders(),
+            body: buildBody(),
+            ...options.signal === undefined ? {} : { signal: options.signal },
+          },
+        )
       } catch (error) {
         if (options.signal?.aborted) throw error
         if (isTransportError(error)) {
@@ -1194,7 +1146,7 @@ export class RaccoonAdapter extends LlmAdapter {
        *    审计实测：`iam/confirm` 只对 A 号发过，续期/换号后的 B 号**从未确认**。
        */
       await ensureRaccoonSessionConfirmed(
-      this.product, credential, this.options.fetchImpl ?? raccoonOfficialFetch, options.signal,
+      this.product, credential, this.options.fetchImpl ?? fetch, options.signal,
     )
       // ⚠️ **必须跟着重新反查账号 id**（PR !71 审计发现）：`resolveCredential`
       // 是「池优先」的（`src/index.ts` 的 raccoon 分支先 `getAvailableAccount`
@@ -1273,7 +1225,7 @@ export class RaccoonAdapter extends LlmAdapter {
           credential = next.credential
           // ★ 换成**另一个账号** ⇒ 它的令牌从没确认过（见上一条同因）。
           await ensureRaccoonSessionConfirmed(
-      this.product, credential, this.options.fetchImpl ?? raccoonOfficialFetch, options.signal,
+      this.product, credential, this.options.fetchImpl ?? fetch, options.signal,
     )
           activeAccountId = next.entry.id
           response = await send()

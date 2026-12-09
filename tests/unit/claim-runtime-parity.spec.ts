@@ -969,8 +969,8 @@ describe('★ 不支持签到的渠道：文案必须指明「该产品无此能
     const seen: string[] = []
     let balanceCalls = 0
     /**
-     * ⚠️ 业务端点默认已改 **raw TLS**（`raccoonOfficialFetch`）⇒ 不能再用
-     * `vi.stubGlobal('fetch')` 去拦；这里把桩**显式注入**到 auth 替身。
+     * ⚠️ 这里把桩**显式注入**到 auth 替身（不依赖全局 fetch），
+     * 让断言与传输层实现解耦。
      * 其余断言（必须打 setting_info / 不得发 buddy 式预检）原样保留。
      */
     const stubFetcher = (async (input: string | URL | Request) => {

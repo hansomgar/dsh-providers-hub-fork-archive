@@ -20,7 +20,6 @@
  */
 
 import { Service, type Context } from '@deepseek-ai/cordis'
-import { raccoonOfficialFetch } from './raccoon-wire.js'
 import { credentialRef, type CredentialRef } from '@deepseek-ai/dsh-credentials'
 import type { AccountPool } from './account-pool.js'
 import type { ClaimOutcome, CreditBalance } from './credits.js'
@@ -438,8 +437,8 @@ export class RaccoonAuth extends Service {
 
   /** 注入的 fetch（测试用）；默认为全局 fetch。 */
   private get fetchImpl(): typeof fetch {
-    /** ⚠️ 生产默认走 raw TLS；显式注入的桩（单测）不受影响。 */
-    return this.options.fetcher ?? raccoonOfficialFetch
+    /** ⚠️ 全局 `fetch`（与其余 provider 一致）；显式注入的桩不受影响。 */
+    return this.options.fetcher ?? fetch
   }
 
   /**
@@ -447,8 +446,8 @@ export class RaccoonAuth extends Service {
    *
    * ⚠️ 刻意用**全局 `fetch`**（= 改用 wire 之前的旧行为），原因见
    * `refreshRaccoonCredential` / `exchangeRaccoonAuthorizationCode` 的文档：
-   * 这两条的真实官方报文**两次抓包都没拿到**，此时切到 raw TLS 只会发出
-   * 一个连 `User-Agent` 都没有的裸请求，比旧行为更不真实。
+   * 这两条的真实官方报文**两次抓包都没拿到**，无法判断该带哪些头；
+   * 因此保持最朴素的行为（全局 `fetch` + `postJson` 的 `Content-Type`）。
    *
    * ⚠️ **待办**：补抓（续期 + 完整登录授权）后再把这两条一起对齐，
    *    届时删掉本 getter。

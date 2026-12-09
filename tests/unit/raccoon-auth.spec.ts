@@ -583,28 +583,23 @@ describe('★★★ claimDailyCheckin 必须走注入的 fetcher（不得回落�
   })
 
   /**
-   * ⚠️ 本条**取代**原先的「不注入 ⇒ 回落到全局 fetch」。
+   * ⚠️ 传输层最终**回退到全局 `fetch`**（用户 2026-12-09 决定，与其余 provider 一致）。
    *
-   * 那个默认值已被**刻意改掉**：业务端点官方是 Electron 渲染层发的，头序/大小写/
-   * 中文 UA 只有 raw socket 能做到 ⇒ 生产默认改为 `raccoonOfficialFetch`。
-   *
-   * 新判据（不碰真实网络）：把 `apiBase` 指向一个**必然连不上**的本机端口，
-   *  - 结果必须是 `failed`（说明真的走了连接，而不是被某个桩接住）；
-   *  - 全程**不得**触碰全局 `fetch`（证明默认已经不是它）。
+   * 自写 raw TLS 已移除 ⇒ 不注入 fetcher 时必须**回落到全局 `fetch`**。
+   * 本用例反向钉住：谁再把它改成自写传输，全局 `fetch` 就不会被调用 ⇒ 立刻变红。
    */
-  it('★★ 不注入 fetcher ⇒ 走 raw TLS（不再回落全局 fetch）', async () => {
-    const globalSpy = vi.fn<typeof fetch>(async () => new Response('{}', { status: 200 }))
+  it('★★ 不注入 fetcher ⇒ 回落到全局 fetch', async () => {
+    const globalSpy = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({
+      code: 0,
+      data: { point_grant_toast: '', point_grant_popups: [] },
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
     vi.stubGlobal('fetch', globalSpy)
     try {
       const { ctx } = makeCtx()
       const auth = newService(ctx)
-      /** 端口 1 在 Windows 上必然 ECONNREFUSED（快速失败，不是超时）。 */
-      const deadProduct = { ...RACCOON, apiBase: 'https://127.0.0.1:1' }
-      const outcome = await claimRaccoonDailyCheckin(deadProduct, VALID_CRED).catch(() => ({ kind: 'failed' as const }))
-      expect(outcome.kind).toBe('failed')
-      expect(globalSpy, '默认传输已改为 raw TLS，不得再触碰全局 fetch').not.toHaveBeenCalled()
-      /** 顺带钉住服务仍可构造（本用例只验传输默认值）。 */
-      expect(auth).toBeDefined()
+      const outcome = await auth.claimDailyCheckin(VALID_CRED)
+      expect(outcome.kind).toBe('already-claimed')
+      expect(globalSpy, '没有注入时必须使用全局 fetch').toHaveBeenCalled()
     } finally {
       vi.unstubAllGlobals()
     }

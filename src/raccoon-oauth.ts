@@ -39,7 +39,6 @@ import {
   type RaccoonCredential,
 } from './raccoon.js'
 import { type RaccoonProduct } from './raccoon-product.js'
-import { raccoonOfficialFetch } from './raccoon-wire.js'
 import { ensureRaccoonSessionConfirmed } from './raccoon-iam-confirm.js'
 
 /**
@@ -224,7 +223,7 @@ async function postIamJson(
  */
 export async function createRaccoonQrTicket(
   product: RaccoonProduct,
-  fetcher: typeof fetch = raccoonOfficialFetch,
+  fetcher: typeof fetch = fetch,
 ): Promise<RaccoonQrTicket> {
   const { envelope, status: httpStatus } = await postIamJson(
     `${product.apiBase}${RACCOON_IAM_PREFIX}${RACCOON_IAM_QR_CREATE_PATH}`,
@@ -317,7 +316,7 @@ export function buildQrImageUrl(product: RaccoonProduct, ticket: RaccoonQrTicket
 export async function pollRaccoonQrLogin(
   product: RaccoonProduct,
   code: string,
-  fetcher: typeof fetch = raccoonOfficialFetch,
+  fetcher: typeof fetch = fetch,
 ): Promise<RaccoonQrPollResult> {
   let envelope: RaccoonIamEnvelope
   let httpStatus: number
@@ -380,7 +379,7 @@ export async function sendRaccoonSmsCode(
   product: RaccoonProduct,
   phone: string,
   captchaParam: string,
-  fetcher: typeof fetch = raccoonOfficialFetch,
+  fetcher: typeof fetch = fetch,
 ): Promise<void> {
   const { envelope } = await postJson(
     `${product.apiBase}${product.authApiPrefix}/send_sms`,
@@ -409,7 +408,7 @@ export async function loginRaccoonWithSmsCode(
   product: RaccoonProduct,
   phone: string,
   smsCode: string,
-  fetcher: typeof fetch = raccoonOfficialFetch,
+  fetcher: typeof fetch = fetch,
 ): Promise<RaccoonCredential> {
   const { envelope } = await postJson(
     `${product.apiBase}${product.authApiPrefix}/login_with_sms`,
@@ -456,7 +455,7 @@ function credentialFromEnvelope(envelope: RaccoonEnvelope): RaccoonCredential {
  * 用什么头、什么 body 形状**全部未知**。
  *
  * 因此这里**刻意保留旧实现**（全局 `fetch` + 仅 `Content-Type`），
- * **不要**为了「统一」把它切到 `raccoonOfficialFetch` —— 那样只会发出
+ * **不要**为了「统一」把它切到 `fetch` —— 那样只会发出
  * 一个连 `User-Agent` 都没有的裸请求，比旧行为更不真实。
  *
  * 待办：补抓一次**完整登录授权**（含桌面端换 token 那一步）后再对齐。
@@ -497,7 +496,7 @@ export async function exchangeRaccoonAuthorizationCode(
  * **一次都没见过**（社区文档称桌面端用 `/api/electron/auth/v1/refresh`，未验证）。
  *
  * 因此这里**刻意保留旧实现**（全局 `fetch`）。⚠️ **不要**把它切到
- * `raccoonOfficialFetch`：`postJson` 只带 `Content-Type` 一个头，
+ * `fetch`：`postJson` 只带 `Content-Type` 一个头，
  * 走 wire 会发出一个连 `User-Agent` / `Accept` 都没有的裸请求，
  * 比旧行为更不像官方客户端。
  *
@@ -548,7 +547,7 @@ export async function refreshRaccoonCredential(
 export async function fetchRaccoonUserInfo(
   product: RaccoonProduct,
   credential: RaccoonCredential,
-  fetcher: typeof fetch = raccoonOfficialFetch,
+  fetcher: typeof fetch = fetch,
 ): Promise<{ userId?: string; nickname?: string; officeIdentity?: string; phone?: string }> {
   // ★ IAM 业务会话确认（issue #147）：IAM 令牌直接调 user_info 会回 200901 ⇒
   //   登录后「补昵称」这一步静默失败，账号卡片永远没有名字。忽略返回值（尽力前置）。

@@ -3,6 +3,10 @@
 > 状态：**方案已定，尚未实施**
 > 取证：官方桌面端 app **v1.3.0**（2026-12-09 第二次抓包，452 条）+ 首轮 **v1.2.9**（167 条）+ `app.asar` 解包 + `box-agent-acp.exe` PYZ 解压
 > 本文只记录方案与证据，不含实现代码。
+> ★ **传输层最终决定（2026-12-09 晚）：已回退到全局 `fetch`**，自写 raw TLS 已删除。
+> 本文第 1.4 / 10.1 节记录的是**当时**的 raw TLS 实现与理由，仅作历史证据；
+> 最终结论与代价见**第 12 章**。正文其余部分（头集、body、思考档位）仍然有效。
+>
 > ⚠️ 版本差异见**第 8 章**：v1.2.9 → v1.3.0 只改了 `x-client-version`，指纹其余部分不变。
 
 ---
@@ -578,3 +582,83 @@ headers: { 'Content-Type': 'application/json', ...headers }
 2. 改掉上面 4 条反向守卫；
 3. 删掉 `legacyFetchImpl` getter；
 4. 若续期真的走 `/api/electron/auth/v1/refresh`（社区说法），同时修正路径。
+
+
+---
+
+# 12. ★ 传输层最终决定：回退到全局 `fetch`（2026-12-09 晚）
+
+## 12.1 决定
+
+用户原话：「还是使用全局 `fetch` 吧，大小写和顺序倒是没事。」
+
+⇒ **删除自写 raw TLS**（`src/raccoon-wire.ts` 及 `tests/unit/raccoon-wire.spec.ts`），
+对话与业务端点**全部改回全局 `fetch`**，与其余 118 个文件的做法一致。
+
+## 12.2 为什么放弃 raw TLS
+
+| 原因 | 说明 |
+|---|---|
+| **稳定性** | 自维护 HTTP 层出过**真缺陷**：正文与响应头同一 TCP 段到达时 `received` 未计入 ⇒ 200 却读不出 body、靠调用方超时才断开 |
+| **边际收益变小** | TLS 层本就无法对齐（Node OpenSSL ≠ Python ssl），头层 26/26 的价值被削弱 |
+| **仓库惯例** | 出站请求以 `fetch` 为主（118 个文件）；`undici.request` 仅 4 处、raw 出站仅 2 处 |
+| **白拿的能力** | `fetch` 自带解压 / chunked / 连接池 / 代理 / 重定向 |
+
+## 12.3 明确接受的偏差（用户已确认）
+
+| 偏差 | 来源 | 能否消除 |
+|---|---|---|
+| 多发 `accept-language: *` | undici **fetch 层**按 Fetch 规范补（`index.js:537-542`，缺则 append）| ❌ 源码级强制 |
+| 多发 `sec-fetch-mode: cors` | 同上（`util.js:248-251`，**无条件 set**）| ❌ 源码级强制 |
+| 头名大小写降级（`host`/`connection`/`content-length`）| undici 规范化 | ❌ |
+| 头顺序不保证 | undici 内部 header list | ❌ |
+| `X-RACCOON-Title` 缺席 | DSH 不暴露会话标题 | 是（启发式派生），但**未做** |
+
+⚠️ 实测过三种「强制不带」的写法（显式值 / 空值 / `Headers` 对象）**全部失败**：
+`accept-language` 可改值但去不掉；`sec-fetch-mode` 会被覆盖回 `cors`。
+
+## 12.4 中文头值：`fetch` 能正确处理（需 latin1 承载）
+
+| 写法 | 结果 |
+|---|---|
+| 直接传中文 | ❌ 抛 `Cannot convert argument to a ByteString`（char 20320 > 255）|
+| `Buffer.from(s,'utf8').toString('latin1')` | ✅ 线上字节 = 原始 UTF-8 |
+
+实测字节（hexdump 级）：
+
+```
+X-RACCOON-Title: "你好"        → E4BDA0E5A5BD            ✅
+业务 UA（含"商汤小浣熊"）       → 与 UTF-8 逐字节一致      ✅
+含 emoji（代理对）"会话标题🦝"  → E4BC9AE8AF9DE6A087E9A298F09FA69D ✅
+```
+
+⇒ 业务端点的 `raccoonHeaders()` 一直用这个承载，未受影响。
+
+## 12.5 保留不变的部分
+
+传输层换了，但**协议内容一字未动**：
+
+| 项 | 状态 |
+|---|---|
+| 官方头集（23 条固定 + 条件 `X-Org-Code`）| ✅ 内容与取值照抓包 |
+| body 键顺序 `messages→model→max_tokens→stream→stream_options→tools→raccoon_thinking_level` | ✅ |
+| 思考档位按模型声明（含 `can_disable` 降级）| ✅ |
+| 不含 `extra_body` / `temperature` / `stop` | ✅ |
+| 不吃 `X-Org-Code`（个人号）/ 不发 `X-Raccoon-Language` | ✅ |
+
+## 12.6 真机验证（改成 fetch 之后）
+
+真实适配器路径 + 捕获型 fetch（捕获后仍真的发出去）：
+
+```
+URL   https://xiaohuanxiong.com/api/web/llm/v2/chat/completions
+头数  23
+body  messages → model → max_tokens → stream → stream_options → raccoon_thinking_level
+      raccoon_thinking_level = "level_3"
+      stream_options = {"include_usage":true}
+      含 extra_body ? 否 ✅   含 temperature/stop ? 否 ✅
+响应  正文 "391"（17×23，正确）  reasoning 56 字符
+```
+
+全量测试：**16894 通过 / 0 失败 / 26 跳过**
+（比 raw TLS 时少 7 条 —— 那 7 条是 `raccoon-wire.spec.ts` 的传输层用例，已随模块删除。）
