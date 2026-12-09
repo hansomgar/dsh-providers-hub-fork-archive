@@ -3575,3 +3575,73 @@ useRef(initial) { const s = slots[k]; if (!('cur' in s)) s.cur = initial; return
    点不到「完成」；只加宽不改内容换行，仍会滚动。故用例同时钉「780/940」
    与「`overflow-y: auto` 仍在」。
 
+
+---
+
+## 账号卡片「积分」行：登录后自动补查 + 四态区分（2026-12-09）
+
+### 报障现象
+
+用户截图：新登录的账号（`pqww45` / `pqww46`，`qwenworkintl`）积分行显示**「查询失败」**。
+用户补充「无论哪个供应商，新登录的账号都这样」。
+
+### 排查（先排除上游）
+
+直接对这几个账号调 provider 的余额取数函数（`fetchQwenworkBalanceDetailed`）：
+
+```
+pqww40（旧，对照）  ⇒ total=700 packages=2  error:（无）
+pqww45（新）       ⇒ total=700 packages=2  error:（无）
+pqww46（新）       ⇒ total=700 packages=2  error:（无）
+```
+
+⇒ **上游、凭据、provider 取数全部正常**。问题不在数据源。
+
+### 两个真因
+
+**① 登录成功后没有刷新积分（A）**
+
+`plugin-src/client/jet-hub.js` 的 `login.poll` 成功分支原先只有：
+
+```js
+await loadAccounts();     // 只刷新账号列表
+stopPoll();
+```
+
+而 `credits` 是**按 accountId 的映射**、只由 `loadCredits()` 填充，后者仅在
+「面板挂载 / 切 provider / 点『刷新积分』」时触发 ⇒ 新账号在 `credits` 里**没有键**。
+
+**② 兜底文案把「还没查」说成「查询失败」（D）**
+
+```js
+if (error || !balance) { ... error || '查询失败' ... }   // 旧写法
+```
+
+- 有 `error` ⇒ 真的查了且失败（该这么说）
+- `balance` 空且 `error` 也空 ⇒ **压根没查过**（说成失败会把人引去排查网络）
+
+⚠️ 反证：宿主 `collectCreditBalances` **只要 balance 为 null 一定会设 error**
+（`凭据未配置` / `余额查询失败` / 异常消息）⇒ 面板显示**兜底文案**就证明它
+**不在返回列表里**，即「没查」，不是「查失败」。
+
+### 修法
+
+| 改动 | 内容 |
+|---|---|
+| **A** | `login.poll` 成功分支：`await loadAccounts()` 之后补 `await loadCredits(true)`。<br>⚠️ 必须 `force:true`（绕宿主 120 秒共享缓存）；⚠️ **不能** `quiet:true`（`quiet` 在「已有刷新在飞」时直接早退 ⇒ 新账号仍无读数）|
+| **D** | `CreditBalanceRow` 拆成四态：`loading`→读取中 / `error`→真实原因(`warn`) / **无读数**→`—`(`muted`，hover 提示「尚未查询」) / 有读数→数字 |
+
+### 守卫与验证
+
+- `tests/unit/jet-hub-credit-row-states.spec.ts`（**6 条**，用 `__creditBalanceRowForTest` 真渲染）
+- **变异 4/4 有牙**：删 `loadCredits(true)` / `—`→`查询失败` / `muted`→`warn` / 四态并回旧的 `error || !balance`
+
+⚠️ **如实登记（无牙）**：A 的那条守卫是**源码位置**断言（`await loadAccounts()` 后紧跟
+`await loadCredits(true)`），不是行为级 —— 登录轮询跑在 `setInterval` 里，用假时钟驱动
+整条流程本轮没做。删掉那行它**确实会变红**（M1 已验证），但它锁得住「删了」，
+锁不住「被等价改写」。端到端靠真机验收。
+
+### 未做
+
+**B 方案**（`loadAccounts` 后对「新增且无读数」的账号自动补查，覆盖导入/复制/手工新建）
+本轮**未做**，留作下一步。

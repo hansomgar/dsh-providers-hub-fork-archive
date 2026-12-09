@@ -1976,10 +1976,13 @@ function formatPackageLine(pkg, windowDays, now, imminentDays) {
 /**
  * 账号卡片上的余额行（积分 / Token 两种单位）。
  *
- * 三种状态严格区分，不能混为一谈：
- * - 查不到（balance 为 null）→ 显示原因，不要显示成 0
+ * **四种**状态严格区分，不能混为一谈：
+ * - 正在查 → 显示"读取中"
  * - 查到了但余额为 0 → 显示 0
- * - 还没有结果 → 显示"读取中"
+ * - **查了但失败**（有 `error`）→ 显示真实原因（`warn`）
+ * - **还没有读数**（`balance` 与 `error` 都为空）→ 显示 `—`（`muted`）。
+ *   ⚠️ 这一格**绝不能说成「查询失败」**：它可能压根还没查过（例如刚登录的账号），
+ *   说成失败会把用户引去排查网络/上游。2026-12-09 用户截图即此格。
  *
  * ## ⚠ 单位（真实缺陷）
  *
@@ -2016,12 +2019,37 @@ function CreditBalanceRow({ balance, error, loading, windowDays, imminentDays, f
       // 读取中也要挂按钮：否则按钮会在读数到达的那一瞬从右侧跳出来。
       actions === undefined ? null : actions);
   }
-  if (error || !balance) {
+  /**
+   * ★★ 「查询失败」与「还没有读数」必须分开渲染（2026-12-09）。
+   *
+   * ## 旧写法为什么错
+   *
+   * `if (error || !balance)` 把两种情况合并成一句「查询失败」：
+   *  - 有 `error` ⇒ 真的查了、失败了（该这么说）；
+   *  - `balance` 为空而 `error` 也为空 ⇒ **压根没查过**（例如刚登录的账号，
+   *    客户端 `credits` 映射里还没有它的键）。
+   *
+   * 后者说成「查询失败」会让人去排查网络/上游，而实际上什么都没发生。
+   * 用户 2026-12-09 的截图（新登录的 pqww45/pqww46 显示「查询失败」）就是这一格。
+   */
+  if (error) {
     return React.createElement('div', rowProps,
       React.createElement('dt', null, label),
-      React.createElement('dd', { 'data-tone': 'warn', title: error || '查询失败' },
-        error || '查询失败'),
+      React.createElement('dd', { 'data-tone': 'warn', title: error }, error),
       // 查询失败恰恰是最需要「重测」的时候，按钮必须还在。
+      actions === undefined ? null : actions);
+  }
+  if (!balance) {
+    return React.createElement('div', rowProps,
+      React.createElement('dt', null, label),
+      /**
+       * ⚠️ 用 `muted` 而不是 `warn`：这不是错误。
+       * ⚠️ 文案用「—」而不是「查询失败」：中性、不误导；hover 时给完整解释。
+       */
+      React.createElement('dd', {
+        'data-tone': 'muted',
+        title: '尚未查询该账号的积分（打开面板或点「刷新积分」后读取）',
+      }, '—'),
       actions === undefined ? null : actions);
   }
   const total = formatUnits(balance.total, unit) ?? '0';
@@ -8666,6 +8694,26 @@ function ProviderPanel({
         setLoginManualMode(false);
         setManualCallback(null);
         await loadAccounts();
+        /**
+         * ★★★ **登录成功后必须补一次积分查询**（2026-12-09 用户报障）。
+         *
+         * ## 缺陷
+         *
+         * 原先这里**只** `loadAccounts()`。而 `credits` 是**按 accountId 的映射**、
+         * 只由 `loadCredits()` 填充，后者仅在「挂载 / 切 provider / 点刷新积分」
+         * 时触发 ⇒ 新登录的账号在 `credits` 里**没有键** ⇒ `CreditBalanceRow` 拿到
+         * `balance=undefined, error=undefined` ⇒ 落到兜底分支显示「查询失败」。
+         *
+         * ⚠️ 这与上游无关：实测同一批新账号直连 provider 取数 **全部成功**
+         *    （`total=700 packages=2`、`error` 为空）。**是「没查」，不是「查失败」**。
+         *
+         * ⚠️ `force: true` —— 宿主侧 `credits.balances` 吃 120 秒共享缓存且失败时
+         *    会陈旧兼顶；新账号虽无缓存，但同 provider 的共享读数可能干扰，force 最稳。
+         * ⚠️ **不能传 `quiet: true`**：`quiet` 在「已有刷新在飞」时**直接早退**
+         *    （`creditLoadRef.current !== null`）⇒ 新账号仍会停在无读数状态。
+         *    宁可让面板闪一下「读取中…」。
+         */
+        await loadCredits(true);
         stopPoll();
         if (onSettled) onSettled();
       } catch (caught) {
