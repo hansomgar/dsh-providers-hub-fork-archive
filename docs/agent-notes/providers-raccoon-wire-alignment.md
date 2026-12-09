@@ -663,130 +663,58 @@ body  messages → model → max_tokens → stream → stream_options → raccoo
 全量测试：**16894 通过 / 0 失败 / 26 跳过**
 （比 raw TLS 时少 7 条 —— 那 7 条是 `raccoon-wire.spec.ts` 的传输层用例，已随模块删除。）
 
-
 ---
 
-# 13. `X-RACCOON-Title`：`source.kind === 'user'` + 40 显示列（2026-12-09 修订）
+# 13. `X-RACCOON-Title`：**已回退为「不发」**（2026-12-09 晚，记录）
 
-## 13.1 决定
+## 13.1 现状
 
-用户要求：`X-RACCOON-Title` 用**本轮用户输入的问题**，按「中文 20 个字 / 英文 40 个字」截；
-并明确知道「每轮标题都会变化」。
+`X-RACCOON-Title` **不再发送**。对话请求固定 **23 个头条目**
+（`Host` 由 `fetch` 从 URL 推导、`Content-Length` 由库自动补，均不计入这 23）。
 
-## 13.2 ★ 判据：`source.kind === 'user'`（权威，不是猜）
+⇒ 与官方 26 头的差异 = 少 `X-RACCOON-Title`（`X-Org-Code` 仅在组织号时补）。
 
-### 排查过程（从 DSH 的 `app.asar` 取证）
+## 13.2 为什么回退（两次尝试都放弃了）
 
-1. 每条消息都带 `MessageBase.source`：
-
-   ```ts
-   interface MessageBase {
-     readonly id: MessageId
-     readonly content: readonly ContentBlock[]
-     readonly source: MessageSource      // ← 每条都有
-   }
-   ```
-
-2. `GenerateOptions.messages: RequestMessage[]`，而 `RequestMessage = Message | RequestUserInput`；
-   `Message = MessageRoleMap[keyof MessageRoleMap]`（system / developer / user / assistant / tool）。
-
-3. **`source` 真的会传到适配器**：宿主自己在 `dsh-llm` 的 `forAdapter()` 里读
-   `message.source.replayState` / `source.provider` / `source.model`。
-
-4. `MessageSourceMap` 共 **26 种** source kind，其中 **只有两种** 代表人类真输入
-   （两者 `kind` 同为 `'user'`）：
-
-   | kind | 含义 |
-   |---|---|
-   | `user` | 普通用户消息 |
-   | `user-rpc` → `{ kind: 'user', rpcId }` | GUI 经 RPC 送进来的用户消息 |
-
-5. ⚠️ **同样是 `role: 'user'` 但不是用户提问的 22 种**（必须排除）：
-
-   `runtime-context`、`user-approval`、`user-question-reply`、`retry`、
-   `action-cards`、`model-selection`、`tool-registry`、`plan-mode`、`goal`、
-   `schedule`、`webhook`、`session-reference`、`skill-invocation`、`ptc-mode`、
-   `cordis-host-runner`、`compact-checkpoint`、`working-directory`、
-   `team-message`、`agent-message`、`subagent-settled`、`system-prompt`、`tool`
-
-6. 注入是怎么来的（`dsh-agent-loop` 的 `preStep`）：
-
-   ```js
-   const claimed = this.inbox.claim(target, position.turn)   // 用户真输入
-   const context = this.runtimeContext.project(sections)     // 注入的运行上下文
-   messages = context === undefined ? claimed : [...claimed, context]
-   ```
-
-   注入那条：`createUserMessage({ content:[{type:'text', text:'<system-reminder>…'}],
-   source:{ kind:'runtime-context', form:'snapshot' } })` —— **`role:'user'` 但 kind 不同**。
-
-7. DSH 自己也这么判：`dsh-agent-loop/index.js:874` 有
-   `if (message.source.kind === "runtime-context")`。
-
-### ⚠️ 上一版（已废弃）为什么不合格
-
-旧实现用「最后一条 `role==='user'` + 跳过 `[` 开头」—— 那是**猜**：
-
-- `user-approval` / `user-question-reply` / `retry` / `goal` / `action-cards` 等
-  **全是 `role:'user'`** ⇒ 会被误取（例如标题变成「允许」）；
-- 用户真打了 `[` 开头的提问 ⇒ 被误跳过。
-
-⇒ 现已**删除**该启发式，只认 `source.kind === 'user'`。
-
-## 13.3 宽度规则：40 **显示列**
-
-用户说的「中文 20 个字、英文 40 个字」本质就是**显示宽度**：
-
-| 字符类 | 列宽 | 例 |
+| 尝试 | 做法 | 为什么不采用 |
 |---|---|---|
-| CJK / 全角 / emoji | **2** | 汉字、`，`、`Ａ`、`🦝` |
-| ASCII 等 | 1 | 字母、数字、半角空格 |
-| 组合符 / 零宽 | 0 | `U+0301`、ZWJ、VS16 |
+| 第一次 | 取「最后一条 `role:'user'`」+ 跳过 `[` 开头 | **判据是猜的**：`user-approval`（内容常是「允许」）、`user-question-reply`、`retry`、`goal` 等**同样是 `role:'user'`** ⇒ 会把标题写错；而用户真打 `[` 开头又被误跳过 |
+| 第二次 | 改认 `source.kind === 'user'` + 40 显示列 | 判据正确了，但**语义仍偏离官方**：官方这个头是**会话标题**（同一会话内稳定，首轮≈首条消息，之后是它生成的标题），我们取「本轮提问」⇒ **每轮都变**。用户判断：宁可**不发**，也不发一个语义不对、逐轮抖动的值 |
 
-⇒ 20 个汉字 = 40 列；40 个字母 = 40 列；中英混排按列自动分配。
+## 13.3 留下的可复用取证（将来真要用时直接抄）
 
-⚠️ 宽度表是**实用近似**（覆盖 CJK / 全角 / emoji 常见区段），不是完整的
-Unicode East-Asian-Width 数据表 —— 本场景只服务中英文标题，近似足够。
+DSH 每条消息都带 `MessageBase.source`（`GenerateOptions.messages: RequestMessage[]`，
+`RequestMessage = Message | RequestUserInput`），且 **`source` 真的会传到适配器** ——
+宿主自己在 `dsh-llm` 的 `forAdapter()` 里读 `message.source.replayState`。
 
-⚠️ 截断**逐码点**累加、超预算即停：既不会超宽，也不会把 emoji 代理对切成半个。
+`MessageSourceMap` 共 **26 种** kind，其中**只有两种**代表人类真输入
+（两者 `kind` 同为 `'user'`）：
+- `user` —— 普通用户消息
+- `user-rpc` —— `{ kind:'user', rpcId, clientTimeZone?, principal? }`（GUI 经 RPC 送入）
 
-## 13.4 实现与守卫
+⚠️ 下列 22 种**同样是 `role:'user'`** 但不是用户提问，必须排除：
+`runtime-context`、`user-approval`、`user-question-reply`、`retry`、
+`action-cards`、`model-selection`、`tool-registry`、`plan-mode`、`goal`、
+`schedule`、`webhook`、`session-reference`、`skill-invocation`、`ptc-mode`、
+`cordis-host-runner`、`compact-checkpoint`、`working-directory`、
+`team-message`、`agent-message`、`subagent-settled`、`system-prompt`、`tool`。
 
-| 位置 | 内容 |
-|---|---|
-| `raccoonTurnTitle(messages, { maxWidth })` | 只认 `kind==='user'`、取**最后一条**、只拼文本片段、压空白、按宽度截断、空则 `undefined` |
-| `RACCOON_TITLE_MAX_WIDTH = 40` | 常量 |
-| `raccoonCodePointWidth()` / `raccoonTruncateByWidth()` | 宽度与截断，单独导出便于测 |
-| `tests/unit/raccoon-turn-title.spec.ts` | **18 条** |
+运行时注入的源码（`dsh-agent-loop` 的 `preStep`）：
 
-守卫覆盖：`user`/`user-rpc` 被取 · 22 种非用户 kind 全部跳过 ·
-注入在前真提问在后仍取对 · 只有注入 ⇒ 不发 · 无 source ⇒ 跳过 ·
-20 汉字=40 列不截 / 21 汉字截到 20 / 40 字母不截 / 41 字母截到 40 ·
-中英混排 · emoji 不被切半 · 空白压缩 · 只拼文本片段 · 自定义 maxWidth。
-
-**变异 6/6 有牙**：判据退回 `role` / 判据放宽 / 汉字宽度改 1 / 预算改 20 /
-截断条件放宽 / 改取第一条 —— 六个变异各自使测试变红。
-
-## 13.5 真机验证（真实适配器 + 捕获型 fetch，捕获后仍真的发出）
-
-消息流：`runtime-context` → `model` → `user-approval("允许")` → **真提问**
-（含图片片段 + 换行 + 超长中文，`source:{kind:'user', rpcId}`）：
-
-```
-载体存在? ✅ 发了
-解码      = "请帮我分析一下这个季度的销售数据表现如何"
-码点数    = 20     显示宽度 = 40 列（≤ 40 ✅）
-字节 = UTF-8 原文? ✅
-取自真提问? ✅（没有取到「允许」，也没有取到 system-reminder）
-头数      = 24
+```js
+const claimed = this.inbox.claim(target, position.turn)   // 用户真输入
+const context = this.runtimeContext.project(sections)     // 注入的运行上下文
+messages = context === undefined ? claimed : [...claimed, context]
 ```
 
-全量：**16912 通过 / 0 失败 / 26 跳过**。
+注入那条是 `createUserMessage({ content:[{type:'text', text:'<system-reminder>…'}],
+source:{ kind:'runtime-context', form:'snapshot' } })` —— `role:'user'` 但 kind 不同。
+DSH 自己也用 `message.source.kind === 'runtime-context'` 判（`agent-loop/index.js:874`）。
 
-## 13.6 已知边界
+⇒ 将来若要恢复这个头，**判据直接用 `source.kind === 'user'`**，不要再从 `role` 或内容前缀猜。
 
-| 边界 | 说明 |
-|---|---|
-| DSH 新增「人类输入」kind | 白名单只认 `kind==='user'`；若将来新增（如把 `user-question-reply` 也算人类输入），需要**回到 `MessageSourceMap` 复核**并更新 |
-| `purpose:'session-title'` 的调用 | 若那批消息里没有 `kind:'user'`，该头就不发（可接受） |
-| `user-question-reply` | **刻意排除**：那是「回答 agent 的提问」（如选 A/B），不是用户提问；否则标题会被「A」占掉 |
+## 13.4 回退方式
+
+用 `git revert` 逆序回退两个提交（保留历史，将来可再 revert 回来）：
+`d4dfec48`（source.kind + 40 列）与 `42d2d751`（首次加上该头）。
+`tests/unit/raccoon-turn-title.spec.ts` 整文件删除（18 条用例）。
