@@ -32,7 +32,7 @@ import { isInsideAggregateDispatch } from './aggregate-dispatch-context.js'
 import { createModelCatalog, isCatalogFreshFor, type CatalogEntry, type ModelCatalog } from './model-catalog.js'
 import { RemoteCatalogGate } from './remote-catalog-gate.js'
 import { broadcastCatalogChanged } from './catalog-broadcast.js'
-import { isQoderExpired, type QoderCredential } from './qoder.js'
+import { isQoderExpired, qoderCredentialExpiresAtMs, type QoderCredential } from './qoder.js'
 import { describeWasmFailure, QoderEncryptedInfer, type QoderInferMessage, type QoderInferRequest, type QoderInferTool, type QoderInferToolCall } from './qoder-wasm.js'
 // ⚠️ 原生搜索的契约来自**契约文件**（不是工具层 `web-native.ts`）：
 //    避免「渠道层 import 工具层」的反向依赖，见 `native-search-contract.ts` 模块头。
@@ -51,6 +51,7 @@ import { applyQoderAlignmentHeaders, withQoderAlignmentHeaders } from './qoder-a
 import { acquireQoderRequest, isQoderSlotBusy, qoderTrafficGuardEnabled } from './qoder-traffic-guard.js'
 import { retryAfterMsFromResponse } from './retry-after.js'
 import { markLedgerDispatch } from './token-ledger.js'
+import { loadCredentialForCall } from './credential-refresh-policy.js'
 import { QODER, type QoderFallbackModel, type QoderModelPromotion, type QoderProduct } from './qoder-product.js'
 import {
   nextPromotionEdgeMs,
@@ -1904,12 +1905,19 @@ export class QoderAdapter extends LlmAdapter {
       }
     }
 
-    // 1. 获取凭据（过期则先静默续期）
-    let credential = await this.options.resolveCredential(options.model, options.sessionId)
-    if (credential === undefined || isQoderExpired(credential)) {
-      await this.options.refresh()
-      credential = await this.options.resolveCredential(options.model, options.sessionId)
-    }
+    // 1. 获取凭据（三态：有效直用 / 临期后台续期 / 过期才阻塞续期）。
+    // ⚠️ 共享编排保证同一账号并发续期只发一次（见 credential-refresh-policy.ts）。
+    const loadedCredential = await loadCredentialForCall<QoderCredential>({
+      provider: this.product.id,
+      keyOf: (c) => c?.access_token,
+      resolve: () => this.options.resolveCredential(options.model, options.sessionId),
+      expiresAtOf: (c) => qoderCredentialExpiresAtMs(c),
+      refresh: () => this.options.refresh(),
+      // ⚠️ 保持原语义：`isQoderExpired` 对「读不到到期时间」判**不过期**。
+      treatMissingExpiryAsValid: true,
+      warn: (message) => console.warn(`[${this.product.id}] ${message}`),
+    })
+    let credential = loadedCredential.credential
     if (credential === undefined || credential.access_token.length === 0) {
       throw new LlmError('qoder: no usable credential; log in first', 'MISSING_CREDENTIAL')
     }

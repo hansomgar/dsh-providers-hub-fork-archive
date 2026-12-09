@@ -69,6 +69,7 @@ import {
   registerAdapterIdempotent,
 } from './llm-register-compat.js'
 import { reportLedgerAccount, markLedgerDispatch } from './token-ledger.js'
+import { adapterRefreshInflight, loadCredentialForCall } from './credential-refresh-policy.js'
 import { planSessionTitleThinking } from './session-title.js'
 // ⚠️ 腾讯系内容级风控的指纹改写 —— 与 **OpenAI 网关**共用同一份真相源
 // （`src/openai-gateway/tencent-fingerprint.ts`）。该模块**零 import**，
@@ -2941,12 +2942,29 @@ export class BuddyAdapter extends LlmAdapter {
   }
 
   async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
-    // 1. 获取凭据（过期则先静默续期）
-    let credential = await this.options.resolveCredential(options.model, options.sessionId)
-    if (credential === undefined || isCredentialExpired(credential)) {
-      await this.options.refresh()
-      credential = await this.options.resolveCredential(options.model, options.sessionId)
-    }
+    /**
+     * 1. 获取凭据（三态：有效直用 / 临期后台续期 / 过期才阻塞续期）。
+     *
+     * ⚠️ **必须走共享编排**（`credential-refresh-policy.ts`）：主回复 + 标题 +
+     * 压缩三并发撞过期时，旧实现会**各自** `await refresh()`（N 次往返 +
+     * N 次写盘；对一次性 refresh_token 还会白烧 token）。现在同一账号的续期
+     * 按单飞去重，且临期时当前请求不再停下来等刷新。
+     *
+     * ⚠️ `treatMissingExpiryAsValid: true` 保持本家原语义
+     * （`isCredentialExpired` 对「读不到到期时间」判**不过期**）。
+     * ⚠️ 单飞键用 `access_token`：同一账号在续期前 token 相同 ⇒ 天然共享；
+     * token 轮换后键随之变化，不会把新凭据的续期并到旧任务上。
+     */
+    const loaded = await loadCredentialForCall<BuddyCredential>({
+      provider: this.product.id,
+      keyOf: (c) => c?.access_token,
+      resolve: () => this.options.resolveCredential(options.model, options.sessionId),
+      expiresAtOf: (c) => credentialExpiresAtMs(c),
+      refresh: () => this.options.refresh(),
+      treatMissingExpiryAsValid: true,
+      warn: (message) => console.warn(`[${this.product.id}] ${message}`),
+    })
+    let credential = loaded.credential
     if (credential === undefined || credential.access_token.length === 0) {
       throw new LlmError(
         // ⚠️ 文案里**不能**再提 `/buddy-login` —— 该斜杠命令已随单凭据模式一并移除

@@ -37,6 +37,7 @@ import {
   splitLoomyRate,
   type LoomyCredential,
 } from './loomy.js'
+import { adapterRefreshInflight, singleFlight } from './credential-refresh-policy.js'
 import {
   LOOMY,
   LOOMY_EFFORTS,
@@ -1145,7 +1146,18 @@ export class LoomyAdapter extends LlmAdapter {
         try {
           // ⚠️ 把**本轮**凭据传下去（审计 E-2）：接线层若不接参数，探测的是**池默认号**而不是本轮要用的那个。
           //   实测：本轮号完全可用，仅因**另一个号**报终态 ⇒ 整轮失败、业务请求 0 次。
-          await this.options.refresh(credential)
+          //
+          // ⚠️ **按账号单飞**：主回复/标题/压缩三并发同时进这条探测腿时，
+          //    旧实现各自探测（每次最坏 60s 超时）。现在同账号共享同一次。
+          //    本家**刻意保留**原有终态/非终态分流与退避语义，只做并发去重。
+          // ⚠️ `credential === undefined` 时无账号可作键 ⇒ 不单飞（只发一次）。
+          await (credential === undefined
+            ? this.options.refresh(credential)
+            : singleFlight(
+                adapterRefreshInflight,
+                `${this.product.id}\u0000${credential.access_token}`,
+                () => this.options.refresh(credential),
+              ))
           // 探测成功 ⇒ 清掉退避（上游已恢复，没有理由继续跳过）。
           this.clearProbeBackoff(options.model)
         } catch (error) {

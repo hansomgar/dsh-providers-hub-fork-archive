@@ -36,6 +36,7 @@ import {
   isTraeModelCallable,
   traeMaxModeFields,
   traeSOLOHeaders,
+  traeCredentialExpiresAtMs,
   traeUsageFromTokenUsage,
   transformToSOLOBody,
   type TraeCredential,
@@ -68,6 +69,7 @@ import {
   registerAdapterIdempotent,
 } from './llm-register-compat.js'
 import { reportLedgerAccount, markLedgerDispatch } from './token-ledger.js'
+import { loadCredentialForCall } from './credential-refresh-policy.js'
 import { planSessionTitleThinking } from './session-title.js'
 // ⚠️ `detail` 那条腿**只留一份实现**（`openai-compat.ts`）：本仓库 6 份同义的
 // `errorDetail` 各写一条判据必然漂移（IKLBSH A1）。
@@ -1356,13 +1358,19 @@ export class TraeAdapter extends LlmAdapter {
     // ⚠️ **必须传 `options.model`**：这是选号主路径，`resolveCredential` 会把
     // 它透传给 `getAvailableAccount` 的 `modelId` 过滤限流账号。传空串等于
     // 不按模型过滤，限流标记被忽略（用户报障「没有切换」的根因之一）。
-    let credential = await this.options.resolveCredential(options.model, options.sessionId)
-    if (credential === undefined || isTraeExpired(credential)) {
-      await this.options.refresh()
-      // ⚠️ 传 `options.model`：选号必须按**本轮的模型**过滤限流账号，
-      // 否则刚标记的限流账号会被再次选中（见 options 类型处的说明）。
-      credential = await this.options.resolveCredential(options.model, options.sessionId)
-    }
+    // ⚠️ 三态 + 单飞 + 临期后台续期（见 credential-refresh-policy.ts）：
+    // 同一账号三条并发请求不会各自续期，临期时当前请求也不再等刷新。
+    const loadedCredential = await loadCredentialForCall<TraeCredential>({
+      provider: this.product.id,
+      keyOf: (c) => c?.access_token,
+      resolve: () => this.options.resolveCredential(options.model, options.sessionId),
+      expiresAtOf: (c) => traeCredentialExpiresAtMs(c),
+      refresh: () => this.options.refresh(),
+      // ⚠️ 保持原语义：`isTraeExpired` 对「读不到到期时间」判**不过期**。
+      treatMissingExpiryAsValid: true,
+      warn: (message) => console.warn(`[${this.product.id}] ${message}`),
+    })
+    let credential = loadedCredential.credential
     if (credential === undefined || credential.access_token.length === 0) {
       throw new LlmError('trae: no usable credential; log in first', 'MISSING_CREDENTIAL')
     }

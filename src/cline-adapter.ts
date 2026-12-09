@@ -42,7 +42,7 @@ import {
 } from './cline-rate-limit.js'
 import { RemoteCatalogGate } from './remote-catalog-gate.js'
 import { broadcastCatalogChanged } from './catalog-broadcast.js'
-import { isClineExpired, clineHeaders, type ClineCredential } from './cline.js'
+import { isClineExpired, clineCredentialExpiresAtMs, clineHeaders, type ClineCredential } from './cline.js'
 import {
   clineDisplayName,
   hasClineRemoteModels,
@@ -74,6 +74,7 @@ import {
 } from './openai-compat.js'
 import { planSessionTitleThinking } from './session-title.js'
 import { wrapFetchForErrorBody } from './error-body-capture.js'
+import { loadCredentialForCall } from './credential-refresh-policy.js'
 
 /** 本适配器注册的 provider 路由名（等价于 `CLINE.id`）。 */
 export const PROVIDER = 'cline'
@@ -908,12 +909,19 @@ export class ClineAdapter extends LlmAdapter {
       }
     }
 
-    // 1. 获取凭据（过期则先静默续期）
-    let credential = await this.options.resolveCredential(options.model, options.sessionId)
-    if (credential === undefined || isClineExpired(credential)) {
-      await this.options.refresh()
-      credential = await this.options.resolveCredential(options.model, options.sessionId)
-    }
+    // 1. 获取凭据（三态：有效直用 / 临期后台续期 / 过期才阻塞续期）。
+    // ⚠️ 共享编排保证同一账号并发续期只发一次（见 credential-refresh-policy.ts）。
+    const loadedCredential = await loadCredentialForCall<ClineCredential>({
+      provider: this.product.id,
+      keyOf: (c) => c?.access_token,
+      resolve: () => this.options.resolveCredential(options.model, options.sessionId),
+      expiresAtOf: (c) => clineCredentialExpiresAtMs(c),
+      refresh: () => this.options.refresh(),
+      // ⚠️ 保持原语义：`isClineExpired` 对「读不到到期时间」判**不过期**。
+      treatMissingExpiryAsValid: true,
+      warn: (message) => console.warn(`[${this.product.id}] ${message}`),
+    })
+    let credential = loadedCredential.credential
     if (credential === undefined || credential.access_token.length === 0) {
       throw new LlmError('cline: no usable credential; log in first', 'MISSING_CREDENTIAL')
     }

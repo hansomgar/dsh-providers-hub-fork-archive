@@ -41,6 +41,7 @@ import { collectImages, httpErrorCode } from './openai-compat.js'
 import { projectRequestImage } from './image-budget.js'
 import { registerAdapterIdempotent } from './llm-register-compat.js'
 import { reportLedgerAccount } from './token-ledger.js'
+import { loadCredentialForCall } from './credential-refresh-policy.js'
 import {
   GEMINI,
   GEMINI_ENDPOINTS,
@@ -53,6 +54,7 @@ import {
   geminiCanonicalModelId,
   geminiFallbackEntries,
   geminiHeaders,
+  geminiCredentialExpiresAtMs,
   geminiModelSpec,
   geminiReasoningInfo,
   isGeminiExpired,
@@ -526,11 +528,15 @@ export class GeminiAdapter extends LlmAdapter {
       )
     }
 
-    let credential = await this.options.resolveCredential(options.model, options.sessionId)
-    if (credential === undefined || isGeminiExpired(credential)) {
-      await this.options.refresh()
-      credential = await this.options.resolveCredential(options.model, options.sessionId)
-    }
+    const loadedCredential = await loadCredentialForCall<GeminiCredential>({
+      provider: this.product.id,
+      keyOf: (c) => c?.access_token,
+      resolve: () => this.options.resolveCredential(options.model, options.sessionId),
+      expiresAtOf: (c) => geminiCredentialExpiresAtMs(c),
+      refresh: () => this.options.refresh(),
+      warn: (message) => console.warn(`[${this.product.id}] ${message}`),
+    })
+    let credential = loadedCredential.credential
     if (credential === undefined || credential.access_token === '') {
       throw new LlmError('gemini: no usable credential; log in first', 'MISSING_CREDENTIAL')
     }

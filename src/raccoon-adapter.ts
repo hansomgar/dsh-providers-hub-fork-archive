@@ -36,7 +36,7 @@ import { RemoteCatalogGate } from './remote-catalog-gate.js'
 import { broadcastCatalogChanged } from './catalog-broadcast.js'
 import { looksLikeUpstreamProviderError } from './upstream-error.js'
 import { randomUUID } from 'node:crypto'
-import { isRaccoonExpired, type RaccoonCredential } from './raccoon.js'
+import { isRaccoonExpired, raccoonCredentialExpiresAtMs, type RaccoonCredential } from './raccoon.js'
 import {
   RACCOON,
   RACCOON_CHAT_IDENTITY,
@@ -258,6 +258,7 @@ export type { RaccoonRemoteModel } from './raccoon-auth.js'
 import type { RaccoonRemoteModel } from './raccoon-auth.js'
 export { RACCOON_THINKING_LEVEL_IDS } from './raccoon-auth.js'
 import { RACCOON_THINKING_LEVEL_IDS, type RaccoonThinkingCap } from './raccoon-auth.js'
+import { loadCredentialForCall } from './credential-refresh-policy.js'
 
 /**
  * 只放行**安全正整数**。
@@ -908,12 +909,19 @@ export class RaccoonAdapter extends LlmAdapter {
       }
     }
 
-    // 1. 取凭据（过期则先续期）
-    let credential = await this.options.resolveCredential(options.model, options.sessionId)
-    if (credential === undefined || isRaccoonExpired(credential)) {
-      await this.options.refresh()
-      credential = await this.options.resolveCredential(options.model, options.sessionId)
-    }
+    // 1. 取凭据（三态：有效直用 / 临期后台续期 / 过期才阻塞续期）。
+    // ⚠️ 共享编排保证同一账号并发续期只发一次（见 credential-refresh-policy.ts）。
+    const loadedCredential = await loadCredentialForCall<RaccoonCredential>({
+      provider: this.product.id,
+      keyOf: (c) => c?.access_token,
+      resolve: () => this.options.resolveCredential(options.model, options.sessionId),
+      expiresAtOf: (c) => raccoonCredentialExpiresAtMs(c),
+      refresh: () => this.options.refresh(),
+      // ⚠️ 保持原语义：`isRaccoonExpired` 对「读不到到期时间」判**不过期**。
+      treatMissingExpiryAsValid: true,
+      warn: (message) => console.warn(`[${this.product.id}] ${message}`),
+    })
+    let credential = loadedCredential.credential
     if (credential === undefined || credential.access_token.length === 0) {
       throw new LlmError('raccoon: no usable credential; log in first', 'MISSING_CREDENTIAL')
     }
