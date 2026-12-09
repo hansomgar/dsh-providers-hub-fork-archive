@@ -85,7 +85,7 @@ import { JET_HUB_RPC_CHANNEL, providerLabel } from './jet-hub.js'
 import { startCarrierContribution } from './zcode-carrier.js'
 import { UsageBadge } from './usage-badge.js'
 import { openJetHubPanelByKey, registerJetHubPanelEntries } from './panel-entry.js'
-import { setJetHubTitlebarOpener, startJetHubTitlebarEntry } from './jet-hub-titlebar.js'
+import { setJetHubTitlebarOpener, startJetHubTitlebarEntry, stopJetHubTitlebarEntry } from './jet-hub-titlebar.js'
 import { registerJetHubLedgerTab } from './ledger-tab.js'
 import { JetHubPanelEntryCard } from './settings-card.js'
 // ⚠️ 本文件注册的另外两处槽位也要包边界（2026-10-25 审计 A3-3）：
@@ -191,7 +191,18 @@ export function apply(ctx) {
    * 是为了避免两者的循环依赖（ESM 环里会拿到 TDZ 未初始化绑定）。
    */
   setJetHubTitlebarOpener(openJetHubPanelByKey)
-  ctx.effect(() => startJetHubTitlebarEntry(), 'jet-hub: 标题栏菜单项')
+  /**
+   * ⚠️ **必须返回 cleanup**（2026-12-09 修复「更新后顶部入口点不动」的另一半）。
+   *
+   * 旧写法 `ctx.effect(() => startJetHubTitlebarEntry(), …)` 的回调返回
+   * `undefined` ⇒ cordis **没有 disposer** ⇒ 热重载 / 卸载时旧按钮、旧
+   * `MutationObserver`、旧 click 闭包全部残留。配合 titlebar 侧「点击时读
+   * 共享 holder」一起，才保证顶部入口与侧栏一样「任何情况下都有效」。
+   */
+  ctx.effect(() => {
+    startJetHubTitlebarEntry()
+    return () => stopJetHubTitlebarEntry()
+  }, 'jet-hub: 标题栏菜单项')
 
   /**
    * 「Token 用量」**右侧栏标签页**（`sidebarRightTabs` + `sidebar.right.pane.tab`）。

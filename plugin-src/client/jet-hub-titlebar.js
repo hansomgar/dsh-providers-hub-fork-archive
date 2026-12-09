@@ -221,27 +221,53 @@ function ensureInnerObserver(bar) {
 }
 
 /**
- * 点击后做的事：打开 Jet Hub 面板。
+ * ★★★ **共享的「打开面板」holder**（2026-12-09 修复「更新后顶部入口点不动」）。
  *
- * ## ⚠️ 为什么是**注入的回调**而不是直接 import
+ * ## 旧写法的根因
  *
- * `panel-entry.js` 与本文件会互相引用（本文件要 `openJetHubPanelByKey`，
- * `index.js` 又要 import 本文件）—— 直接 `import('./panel-entry.js')`
- * 会形成**循环依赖**：ESM 在环里求值时，某一边拿到的是**尚未初始化的绑定**
- * （TDZ），表现为「刷新后第一次点击无效、第二次才好」这种极难查的形态。
+ * 旧版把 opener 存成**模块级 `let openPanel`**，`wireButton` 的 click 闭包
+ * 捕获的是**当时那份模块**的 `openJetHubPanel` → 它读**当时那份模块**的
+ * `openPanel`。插件热重载 / 更新后：
+ *   - DOM 按钮还在（`TITLEBAR_ATTR` 在），`WIRED_MARK` 是常量 `'v2'` 不变
+ *     ⇒ `mount()` 认领分支**不补绑**；
+ *   - 于是 click 仍走**旧模块**闭包 → 旧 `openPanel` = 旧 `openJetHubPanelByKey`
+ *     → 旧模块的 `panelOpener` 已随旧 layout 作用域注销 ⇒ **点击静默无操作**。
+ * 侧栏是槽位、每次加载重新注册新闭包，所以侧栏永远好 —— 顶部是 DOM 闭包，故坏。
  *
- * ⇒ 由 `index.js` 在装配时把打开函数**传进来**，本文件对它零类型依赖。
- *   未注入时 `openPanel` 为 undefined ⇒ 点击**静默无操作**（不是抛错）。
+ * ## 修法：opener 解析改成「点击时读共享 holder」
+ *
+ * holder 放在 `globalThis`（渲染进程 window），**不随模块重载而失效**。
+ * 每次加载 `setJetHubTitlebarOpener(fn)` 覆盖它；任何版本绑的 click 都在
+ * **点击那一刻**读 holder ⇒ 永远调到**当前模块**的 opener。
+ * 这样即使旧按钮 / 旧监听器残留，也照样能打开当前面板。
  */
-let openPanel;
+const OPENER_KEY = '__dshJetHubTitlebarOpener';
+
+/** 本模块这次注入的 opener（仅用于 stop 时「只清自己那份」的身份比对）。 */
+let injectedOpener;
+
+/** 读「当下」的 opener（点击时调用，绝不缓存）。 */
+function currentOpener() {
+  try {
+    const fn = globalThis[OPENER_KEY];
+    return typeof fn === 'function' ? fn : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /**
- * 注入「打开 Jet Hub 面板」的回调。
+ * 注入「打开 Jet Hub 面板」的回调（写入共享 holder）。
  *
  * @param {(() => void) | undefined} fn
  */
 export function setJetHubTitlebarOpener(fn) {
-  openPanel = typeof fn === 'function' ? fn : undefined;
+  injectedOpener = typeof fn === 'function' ? fn : undefined;
+  try {
+    globalThis[OPENER_KEY] = injectedOpener;
+  } catch {
+    /* 写不进 holder（极端沙箱）⇒ 点击静默无操作，不影响其余功能 */
+  }
 }
 
 /**
@@ -249,11 +275,13 @@ export function setJetHubTitlebarOpener(fn) {
  *
  * ⚠️ **不能直接 throw**：这是 DOM 事件回调，未捕获异常会冒到全局
  *   （宿主会显示一条「渲染错误」横幅）。故整段 try/catch。
+ * ⚠️ **必须在点击时读 holder**（见 {@link currentOpener}），不能捕获模块闭包。
  */
 function openJetHubPanel() {
-  if (openPanel === undefined) return;
+  const fn = currentOpener();
+  if (fn === undefined) return;
   try {
-    openPanel();
+    fn();
   } catch {
     /* 打不开面板不影响其余功能；用户仍可从侧栏进入 */
   }
@@ -292,6 +320,19 @@ export function startJetHubTitlebarEntry() {
  */
 export function stopJetHubTitlebarEntry() {
   state.mounted = false;
+  /**
+   * ★ 只清「自己注入的那份」opener（2026-12-09）。
+   *
+   * ⚠️ 身份比对不可省：热重载时**新模块可能已先写入 holder**，若旧模块 stop
+   *   无条件清空，会把新模块的 opener 抹掉 ⇒ 又回到「点不动」。
+   *   只有 holder 仍等于本模块注入的那份时才清。
+   */
+  try {
+    if (globalThis[OPENER_KEY] === injectedOpener) globalThis[OPENER_KEY] = undefined;
+  } catch {
+    /* ignore */
+  }
+  injectedOpener = undefined;
   if (state.observer !== null) {
     try {
       state.observer.disconnect();

@@ -120,11 +120,18 @@ describe('★★★ ② 标题栏菜单项（DOM 注入）', () => {
     expect(TITLEBAR, '★★ 必须有注入点').toContain('export function setJetHubTitlebarOpener')
   })
 
-  it('★★★ 必须在 ctx.effect 里启动（卸载时要能清理）', () => {
+  it('★★★ 必须在 ctx.effect 里启动，且**返回 cleanup 调 stop**（卸载/热替换要能清理）', () => {
+    /**
+     * ⚠️ 2026-12-09 更新：旧断言锁的是 `ctx.effect(() => startJetHubTitlebarEntry(), …)`
+     *   —— 那个回调返回 `undefined` ⇒ cordis **没有 disposer** ⇒ 热重载后旧按钮 /
+     *   旧 observer / 旧 click 闭包残留，正是「更新后顶部入口点不动」的一半根因。
+     * ⇒ 现在必须返回一个调用 `stopJetHubTitlebarEntry` 的清理函数。
+     */
     expect(
       INDEX,
-      '★★★ 持有 MutationObserver + 真实 DOM 节点，不挂 effect 会在热替换后留孤儿按钮',
-    ).toMatch(/ctx\.effect\(\(\) => startJetHubTitlebarEntry\(\), 'jet-hub: 标题栏菜单项'\)/)
+      '★★★ 持有 MutationObserver + 真实 DOM 节点，effect 必须返回 cleanup',
+    ).toMatch(/ctx\.effect\(\(\) => \{\s*startJetHubTitlebarEntry\(\)\s*return \(\) => stopJetHubTitlebarEntry\(\)\s*\}, 'jet-hub: 标题栏菜单项'\)/)
+    expect(INDEX, '★★★ 必须 import stop（否则 cleanup 调不到）').toMatch(/stopJetHubTitlebarEntry\s*\}\s*from '\.\/jet-hub-titlebar\.js'/)
   })
 
   it('★★★ opener 必须在启动前注入', () => {

@@ -76,6 +76,8 @@ vi.mock('../../plugin-src/client/panel-entry.js', () => ({
 vi.mock('../../plugin-src/client/jet-hub-titlebar.js', () => ({
   setJetHubTitlebarOpener: () => {},
   startJetHubTitlebarEntry: () => () => {},
+  /** ★ 2026-12-09：index.js 的 effect cleanup 会调它，mock 必须提供。 */
+  stopJetHubTitlebarEntry: () => {},
 }))
 
 vi.mock('../../plugin-src/client/settings-card.js', () => ({

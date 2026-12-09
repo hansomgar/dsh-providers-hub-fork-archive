@@ -357,3 +357,68 @@ describe('★★★ 顶部菜单 JetHub 入口（Shadow DOM 补挂）', () => {
     ).toBe(0)
   })
 })
+
+/**
+ * ★★★ 「更新 / 热重载后顶部入口点不动」的回归（2026-12-09）。
+ *
+ * 根因：旧版 click 闭包捕获**当时模块**的 opener；重载后 DOM 按钮残留、
+ * `WIRED_MARK` 常量不变 ⇒ 不补绑 ⇒ 点击走旧模块（已注销）⇒ 静默无操作。
+ * 修法：opener 存 `globalThis` 共享 holder，**点击时**读取 ⇒ 任何版本的
+ * 监听器都调到当前模块。这里用 `vi.resetModules()` 模拟两次加载来钉住它。
+ */
+describe('★★★ 热重载后顶部入口仍有效（共享 holder）', () => {
+  const OPENER_KEY = '__dshJetHubTitlebarOpener'
+
+  it('★★★ 旧按钮残留 + 新模块注入 ⇒ 点击走**新** opener', async () => {
+    const world = makeWorld()
+    const openedA = vi.fn()
+    const openedB = vi.fn()
+
+    /** 第一次加载：建按钮、绑 A。 */
+    const a = await loadTitlebar(world)
+    a.mod.setJetHubTitlebarOpener(openedA)
+    a.mod.startJetHubTitlebarEntry()
+    const btn = world.menubar.querySelector('[data-jet-hub-titlebar]')!
+    expect(btn).not.toBeNull()
+
+    /** 模拟热重载：**不 stop**（旧按钮/旧监听器残留），重新求值模块并注入 B。 */
+    const b = await loadTitlebar(world)
+    b.mod.setJetHubTitlebarOpener(openedB)
+    b.mod.startJetHubTitlebarEntry()
+
+    btn.dispatchEvent({ type: 'click' })
+    expect(openedB, '★★★ 点击必须调到当前模块的 opener').toHaveBeenCalledTimes(1)
+    expect(openedA, '★★★ 不得再调旧模块的 opener').not.toHaveBeenCalled()
+
+    b.mod.stopJetHubTitlebarEntry()
+    b.restore()
+    a.restore()
+  })
+
+  it('★★★ 旧模块 stop 不得抹掉新模块已注入的 holder（身份比对）', async () => {
+    const world = makeWorld()
+    const openedA = vi.fn()
+    const openedB = vi.fn()
+
+    const a = await loadTitlebar(world)
+    a.mod.setJetHubTitlebarOpener(openedA)
+    a.mod.startJetHubTitlebarEntry()
+
+    const b = await loadTitlebar(world)
+    b.mod.setJetHubTitlebarOpener(openedB)
+
+    /** 旧模块此时才 stop（真实重载顺序可能如此）⇒ 不得清掉 B 的 holder。 */
+    a.mod.stopJetHubTitlebarEntry()
+    const g = globalThis as unknown as Record<string, unknown>
+    expect(g[OPENER_KEY], '★★★ 旧 stop 只能清自己那份，不能抹掉新的').toBe(openedB)
+
+    b.mod.startJetHubTitlebarEntry()
+    const btn = world.menubar.querySelector('[data-jet-hub-titlebar]')!
+    btn.dispatchEvent({ type: 'click' })
+    expect(openedB).toHaveBeenCalledTimes(1)
+
+    b.mod.stopJetHubTitlebarEntry()
+    b.restore()
+    a.restore()
+  })
+})

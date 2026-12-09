@@ -3645,3 +3645,41 @@ if (error || !balance) { ... error || '查询失败' ... }   // 旧写法
 
 **B 方案**（`loadAccounts` 后对「新增且无读数」的账号自动补查，覆盖导入/复制/手工新建）
 本轮**未做**，留作下一步。
+---
+
+## 顶部菜单入口「更新后点不动」修复（2026-12-09）
+
+### 报障
+
+顶部菜单的 JetHub 项**偶尔点击无效**，尤其在本插件改代码 / 更新后；需重启应用才好。
+**侧栏入口任何情况下都有效**。用户要求顶部做到与侧栏一样。
+
+### 根因（两条叠加）
+
+1. **click 闭包捕获旧模块**：`jet-hub-titlebar.js` 旧版把 opener 存成模块级
+   `let openPanel`，`wireButton` 的 click 闭包读**当时模块**的它。热重载后 DOM 按钮
+   残留、`WIRED_MARK` 是常量 `'v2'` 不变 ⇒ `mount()` 认领分支**不补绑** ⇒ 点击仍走
+   旧模块闭包 → 旧 `panelOpener` 已随旧 layout 作用域注销 ⇒ **静默无操作**。
+   侧栏是**槽位**、每次加载重新注册新闭包，故永远好；顶部是 DOM 闭包，故坏。
+2. **effect 没有 cleanup**：`ctx.effect(() => startJetHubTitlebarEntry(), …)` 回调返回
+   `undefined` ⇒ cordis 无 disposer ⇒ 热重载 / 卸载时旧按钮 / 旧 observer / 旧闭包残留。
+
+### 修法
+
+| 位置 | 改动 |
+|---|---|
+| `jet-hub-titlebar.js` | opener 改存 **`globalThis` 共享 holder**（`__dshJetHubTitlebarOpener`），**点击时**读取 ⇒ 任何版本绑的监听器都调到当前模块；`stop` 只清「自己注入的那份」（身份比对，防旧 stop 抹掉新的）|
+| `index.js` | effect 改为 `() => { start(); return () => stop() }`，并 import `stopJetHubTitlebarEntry` |
+
+### 守卫
+
+- `titlebar-entry-shadow.spec.ts` 新增 2 条（用 `vi.resetModules()` 模拟两次加载）：
+  旧按钮残留 + 新模块注入 ⇒ 点击走**新** opener；旧 stop 不得抹掉新 holder。
+- **变异 2/2 有牙**：opener 改回模块闭包 / stop 无条件清 holder。
+- 更新 `jet-hub-entry-icons.spec.ts` 那条**源码文本**断言：从锁旧 effect 写法改为锁
+  「effect 返回 cleanup 且调 stop」。
+- `index-entry-wiring.spec.ts` 的 titlebar mock 补 `stopJetHubTitlebarEntry`。
+
+### 验证
+
+全量 **16916 通过 / 0 失败 / 26 跳过**；`build:all` 成功（客户端 bundle 已重建）。
