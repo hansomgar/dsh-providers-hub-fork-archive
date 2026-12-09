@@ -666,58 +666,127 @@ body  messages → model → max_tokens → stream → stream_options → raccoo
 
 ---
 
-# 13. `X-RACCOON-Title`：改用「本轮提问前 20 字」（2026-12-09）
+# 13. `X-RACCOON-Title`：`source.kind === 'user'` + 40 显示列（2026-12-09 修订）
 
 ## 13.1 决定
 
-用户要求：用**本轮用户提问的前 20 字**作为 `X-RACCOON-Title`，并明确知道
-「每轮对话时标题都会变化」。
+用户要求：`X-RACCOON-Title` 用**本轮用户输入的问题**，按「中文 20 个字 / 英文 40 个字」截；
+并明确知道「每轮标题都会变化」。
 
-## 13.2 与官方语义的差异（已确认接受）
+## 13.2 ★ 判据：`source.kind === 'user'`（权威，不是猜）
 
-| | 官方 | 本插件 |
+### 排查过程（从 DSH 的 `app.asar` 取证）
+
+1. 每条消息都带 `MessageBase.source`：
+
+   ```ts
+   interface MessageBase {
+     readonly id: MessageId
+     readonly content: readonly ContentBlock[]
+     readonly source: MessageSource      // ← 每条都有
+   }
+   ```
+
+2. `GenerateOptions.messages: RequestMessage[]`，而 `RequestMessage = Message | RequestUserInput`；
+   `Message = MessageRoleMap[keyof MessageRoleMap]`（system / developer / user / assistant / tool）。
+
+3. **`source` 真的会传到适配器**：宿主自己在 `dsh-llm` 的 `forAdapter()` 里读
+   `message.source.replayState` / `source.provider` / `source.model`。
+
+4. `MessageSourceMap` 共 **26 种** source kind，其中 **只有两种** 代表人类真输入
+   （两者 `kind` 同为 `'user'`）：
+
+   | kind | 含义 |
+   |---|---|
+   | `user` | 普通用户消息 |
+   | `user-rpc` → `{ kind: 'user', rpcId }` | GUI 经 RPC 送进来的用户消息 |
+
+5. ⚠️ **同样是 `role: 'user'` 但不是用户提问的 22 种**（必须排除）：
+
+   `runtime-context`、`user-approval`、`user-question-reply`、`retry`、
+   `action-cards`、`model-selection`、`tool-registry`、`plan-mode`、`goal`、
+   `schedule`、`webhook`、`session-reference`、`skill-invocation`、`ptc-mode`、
+   `cordis-host-runner`、`compact-checkpoint`、`working-directory`、
+   `team-message`、`agent-message`、`subagent-settled`、`system-prompt`、`tool`
+
+6. 注入是怎么来的（`dsh-agent-loop` 的 `preStep`）：
+
+   ```js
+   const claimed = this.inbox.claim(target, position.turn)   // 用户真输入
+   const context = this.runtimeContext.project(sections)     // 注入的运行上下文
+   messages = context === undefined ? claimed : [...claimed, context]
+   ```
+
+   注入那条：`createUserMessage({ content:[{type:'text', text:'<system-reminder>…'}],
+   source:{ kind:'runtime-context', form:'snapshot' } })` —— **`role:'user'` 但 kind 不同**。
+
+7. DSH 自己也这么判：`dsh-agent-loop/index.js:874` 有
+   `if (message.source.kind === "runtime-context")`。
+
+### ⚠️ 上一版（已废弃）为什么不合格
+
+旧实现用「最后一条 `role==='user'` + 跳过 `[` 开头」—— 那是**猜**：
+
+- `user-approval` / `user-question-reply` / `retry` / `goal` / `action-cards` 等
+  **全是 `role:'user'`** ⇒ 会被误取（例如标题变成「允许」）；
+- 用户真打了 `[` 开头的提问 ⇒ 被误跳过。
+
+⇒ 现已**删除**该启发式，只认 `source.kind === 'user'`。
+
+## 13.3 宽度规则：40 **显示列**
+
+用户说的「中文 20 个字、英文 40 个字」本质就是**显示宽度**：
+
+| 字符类 | 列宽 | 例 |
 |---|---|---|
-| 取值 | **会话标题**：首轮≈首条消息原文，之后是它生成的标题 | **本轮提问前 20 字** |
-| 会话内稳定性 | **稳定**（逐轮不变） | **逐轮变化** |
+| CJK / 全角 / emoji | **2** | 汉字、`，`、`Ａ`、`🦝` |
+| ASCII 等 | 1 | 字母、数字、半角空格 |
+| 组合符 / 零宽 | 0 | `U+0301`、ZWJ、VS16 |
 
-抓包证据（两轮不同会话）：
-`你好`（首轮，= 首条消息原文） / `模型介绍与功能咨询`（已是生成标题）。
+⇒ 20 个汉字 = 40 列；40 个字母 = 40 列；中英混排按列自动分配。
 
-⇒ 这是**刻意偏差**：换来的是「这个头不再是缺失的」，代价是它逐轮抖动。
+⚠️ 宽度表是**实用近似**（覆盖 CJK / 全角 / emoji 常见区段），不是完整的
+Unicode East-Asian-Width 数据表 —— 本场景只服务中英文标题，近似足够。
 
-## 13.3 实现规则（`raccoonTurnTitle`）
+⚠️ 截断**逐码点**累加、超预算即停：既不会超宽，也不会把 emoji 代理对切成半个。
+
+## 13.4 实现与守卫
+
+| 位置 | 内容 |
+|---|---|
+| `raccoonTurnTitle(messages, { maxWidth })` | 只认 `kind==='user'`、取**最后一条**、只拼文本片段、压空白、按宽度截断、空则 `undefined` |
+| `RACCOON_TITLE_MAX_WIDTH = 40` | 常量 |
+| `raccoonCodePointWidth()` / `raccoonTruncateByWidth()` | 宽度与截断，单独导出便于测 |
+| `tests/unit/raccoon-turn-title.spec.ts` | **18 条** |
+
+守卫覆盖：`user`/`user-rpc` 被取 · 22 种非用户 kind 全部跳过 ·
+注入在前真提问在后仍取对 · 只有注入 ⇒ 不发 · 无 source ⇒ 跳过 ·
+20 汉字=40 列不截 / 21 汉字截到 20 / 40 字母不截 / 41 字母截到 40 ·
+中英混排 · emoji 不被切半 · 空白压缩 · 只拼文本片段 · 自定义 maxWidth。
+
+**变异 6/6 有牙**：判据退回 `role` / 判据放宽 / 汉字宽度改 1 / 预算改 20 /
+截断条件放宽 / 改取第一条 —— 六个变异各自使测试变红。
+
+## 13.5 真机验证（真实适配器 + 捕获型 fetch，捕获后仍真的发出）
+
+消息流：`runtime-context` → `model` → `user-approval("允许")` → **真提问**
+（含图片片段 + 换行 + 超长中文，`source:{kind:'user', rpcId}`）：
 
 ```
-取值：从末尾往前找最后一条 role='user' 且含文本片段的消息
-片段：content 为数组时只拼 type==='text' 的 text（图片/工具结果跳过）
-清洗：换行与连续空白压成单空格，再 trim
-截断：按**码点**截前 20 个（[...s].slice(0,20)）—— 不切坏 emoji 代理对
-过滤：以 `[` 开头的跳过（DSH 注入的 `[Host …]` 运行上下文不是用户原话）
-兜底：没有可用候选 ⇒ undefined ⇒ **整条头不发**（不发空值）
-编码：latin1 承载 UTF-8 字节（fetch 的头值是 ByteString）
+载体存在? ✅ 发了
+解码      = "请帮我分析一下这个季度的销售数据表现如何"
+码点数    = 20     显示宽度 = 40 列（≤ 40 ✅）
+字节 = UTF-8 原文? ✅
+取自真提问? ✅（没有取到「允许」，也没有取到 system-reminder）
+头数      = 24
 ```
 
-## 13.4 真机验证（真实适配器 + 捕获型 fetch，捕获后仍真的发出）
+全量：**16912 通过 / 0 失败 / 26 跳过**。
 
-输入：历史里先有一条 `[Host UI language…]`、一条 assistant、最后一条 user 含
-图片片段 + 超长中文提问（带换行）。
+## 13.6 已知边界
 
-```
-X-RACCOON-Title 载体 = "è¯·å¸®æåæä¸ä¸…"
-字节(hex) = E8AFB7E5B8AEE68891E58886E69E90E4B880E4B88BE8BF99E4B8AAE5ADA3E5BAA6E79A84E99480E594AEE695B0E68DAEE8A1A8E78EB0E5A682E4BD95
-解码回来  = "请帮我分析一下这个季度的销售数据表现如何"
-码点数    = 20   ✅
-等于 UTF-8 原文? ✅
-头数      = 24（此前 23，+1 = Title）
-```
-
-⇒ 过滤生效（没取到 `[Host …]`）、图片片段未混入、截断准确、字节正确。
-
-## 13.5 守卫
-
-`tests/unit/raccoon-turn-title.spec.ts` 共 10 条，覆盖：
-最后一条 user / 正好 20 码点边界 / **emoji 不被切半** / 空白压缩 / 只拼文本片段 /
-字符串形态 content / **跳过 `[Host …`** 并回退上一条 / 空与纯上下文 ⇒ undefined /
-无 user 消息 ⇒ undefined / 自定义 maxChars。
-
-全量：**16904 通过 / 0 失败 / 26 跳过**。
+| 边界 | 说明 |
+|---|---|
+| DSH 新增「人类输入」kind | 白名单只认 `kind==='user'`；若将来新增（如把 `user-question-reply` 也算人类输入），需要**回到 `MessageSourceMap` 复核**并更新 |
+| `purpose:'session-title'` 的调用 | 若那批消息里没有 `kind:'user'`，该头就不发（可接受） |
+| `user-question-reply` | **刻意排除**：那是「回答 agent 的提问」（如选 A/B），不是用户提问；否则标题会被「A」占掉 |

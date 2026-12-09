@@ -247,48 +247,81 @@ export function raccoonWireThinkingLevel(
 }
 
 /**
- * ★ **`X-RACCOON-Title` 的取值**：本轮用户提问的前 `maxChars` 个字符。
+ * ★ **`X-RACCOON-Title` 的取值**：本轮**用户真输入**的提问，按**显示宽度**截断。
  *
- * ## ⚠️ 这是一个**刻意偏离**官方语义的选择（用户 2026-12-09 确认接受）
+ * ## ⚠️ 刻意偏离官方语义（用户 2026-12-09 确认接受）
  *
  * 官方那个头装的是**会话标题**：同一会话内**稳定**，首轮≈首条用户消息原文
  *（实测 `你好`），之后换成它自己生成的标题（实测 `模型介绍与功能咨询`）。
+ * 本函数取的是**本轮**提问 ⇒ **每轮都会变**。
  *
- * 本函数取的是**本轮**提问 ⇒ **每轮都会变**。用户明确要求这样做，
- * 理由是「总比不发更像官方」。副作用：这个头逐轮抖动（官方不会）。
+ * ## 判据：`source.kind === 'user'`（不是猜 `role`，也不是猜内容前缀）
  *
- * ## 取哪一条
+ * DSH 的每条消息都带 `MessageBase.source`（类型见 `dsh-llm` 的 `MessageSourceMap`，
+ * 共 26 种 kind），而且它**真的会传到适配器**——宿主自己在
+ * `forAdapter()` 里就读 `message.source.replayState`。
  *
- * 从**末尾**往前找 `role === 'user'` 的消息，取它的**文本片段**：
- *  - 字符串内容直接用；数组内容只拼 `type === 'text'` 的 `text`；
- *  - 图片 / 工具结果等非文本片段**跳过**（它们不该出现在标题里）；
- *  - 合并空白（换行压成单空格）后 trimmed；
- *  - **跳过以 `[` 开头的消息** —— DSH 会把运行上下文（如 `[Host UI language…]`、
- *    `[Host runtime reference…]`）作为 `user` 消息注入，那些不是用户原话，
- *    当标题会明显不像人写的；
- *  - 全部候选都为空 ⇒ 返回 `undefined`（调用方**整条头不发**，不发空值）。
+ * 只有两种 kind 代表**人类真的敲进去的输入**（两者 `kind` 同为 `'user'`）：
+ *  - `user`      —— 普通用户消息；
+ *  - `user-rpc`  —— GUI 经 RPC 送进来的用户消息（`{ kind: 'user', rpcId }`）。
  *
- * ## 截断按**码点**而不是 UTF-16 单元
+ * ⚠️ 下面这些**同样是 `role: 'user'`**，但都**不是**用户提问 ⇒ 必须排除：
+ * `runtime-context`（运行上下文）、`user-approval`（批准工具调用）、
+ * `user-question-reply`（回答 agent 的提问）、`retry`（用户点重试）、
+ * `action-cards`、`model-selection`、`tool-registry`、`plan-mode`、`goal`、
+ * `schedule`、`webhook`、`session-reference`、`skill-invocation`、`ptc-mode`、
+ * `cordis-host-runner`、`compact-checkpoint`、`working-directory`、
+ * `team-message`、`agent-message`、`subagent-settled`。
+ * 工具结果是 `role:'tool'`、助手是 `role:'model'`、系统提示是 `system-prompt`。
  *
- * `[...text].slice(0, n)` 才不会把 emoji（代理对）切成半个字符 ——
- * 半个代理对写进头里就是乱码。
+ * ⚠️ 上一版用「最后一条 `role==='user'` + 跳过 `[` 开头」——那是**猜**：
+ * `user-approval` / `user-question-reply` / `retry` 等都会被误取，而用户真打了
+ * `[` 开头的提问又会被误跳过。改用 `source.kind` 后这层启发式已删除。
+ *
+ * ## 宽度规则：40 **显示列**（等价于「20 个汉字」或「40 个英文字母」）
+ *
+ * 用户要求「中文 20 个字、英文 40 个字」⇒ 本质是**显示宽度**：
+ * CJK / 全角 / emoji 占 **2 列**，ASCII 等占 1 列，组合符 0 列。
+ * 逐**码点**累加，超预算就停 —— 绝不切半个码点（保护 emoji 代理对）。
+ *
+ * ⚠️ 宽度表是**实用近似**（覆盖 CJK/全角/emoji 的常见区段），不是完整的
+ * Unicode East-Asian-Width 数据表；本场景只服务中英文标题，近似足够。
+ *
+ * ## 兜底
+ *
+ * 拿不到任何 `kind==='user'` 的文本 ⇒ 返回 `undefined` ⇒ 调用方**整条头不发**
+ *（不发空值 —— 空头比不发更像异常）。
  */
 export function raccoonTurnTitle(
-  messages: readonly { readonly role: string; readonly content: unknown }[] | undefined,
-  maxChars = 20,
+  messages: readonly RaccoonTitleMessage[] | undefined,
+  options: { readonly maxWidth?: number } = {},
 ): string | undefined {
+  const maxWidth = options.maxWidth ?? 40
   if (messages === undefined) return undefined
+  /** ⚠️ 从末尾往前找**最后一条**用户真输入。 */
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const message = messages[i]
-    if (message === undefined || message.role !== 'user') continue
+    if (message === undefined) continue
+    const source = message.source
+    if (source === null || typeof source !== 'object') continue
+    if ((source as { kind?: unknown }).kind !== 'user') continue
     const text = raccoonTextOf(message.content)
     if (text.length === 0) continue
-    /** ⚠️ 跳过 DSH 注入的运行上下文块（`[Host …]` 之类），它们不是用户原话。 */
-    if (text.startsWith('[')) continue
-    const codePoints = [...text]
-    return codePoints.length > maxChars ? codePoints.slice(0, maxChars).join('') : text
+    return raccoonTruncateByWidth(text, maxWidth)
   }
   return undefined
+}
+
+/**
+ * 一条消息（**结构宽松**，好让 `GenerateOptions.messages` 直接传进来）。
+ *
+ * ⚠️ `role` / `content` / `source` 都写成可选：`RequestMessage` 是
+ * `Message | RequestUserInput` 的联合，后者没有完整字段 ⇒ 收紧就会类型不兼容。
+ */
+export interface RaccoonTitleMessage {
+  readonly role?: unknown
+  readonly content?: unknown
+  readonly source?: unknown
 }
 
 /** 把一条消息的 `content` 归一成纯文本（只取 `type === 'text'` 的片段）。 */
@@ -310,6 +343,52 @@ function raccoonCollapseSpace(text: string): string {
   return text.replace(/\s+/g, ' ').trim()
 }
 
+/**
+ * 一个码点的**显示宽度**（近似 East-Asian-Width）：
+ * 组合符 / 零宽 = 0，CJK / 全角 / emoji = 2，其余 = 1。
+ */
+export function raccoonCodePointWidth(codePoint: number): number {
+  /** 零宽与组合符：不占位（避免「重音字母」被算成 2 列） */
+  if (codePoint === 0x200b || codePoint === 0x200c || codePoint === 0x200d || codePoint === 0xfeff) return 0
+  if (codePoint >= 0x0300 && codePoint <= 0x036f) return 0
+  if (codePoint >= 0x1ab0 && codePoint <= 0x1aff) return 0
+  if (codePoint >= 0xfe00 && codePoint <= 0xfe0f) return 0
+  /** 谚文字母 */
+  if (codePoint >= 0x1100 && codePoint <= 0x115f) return 2
+  if (codePoint >= 0x2e80 && codePoint <= 0x303e) return 2
+  if (codePoint >= 0x3041 && codePoint <= 0x33ff) return 2
+  if (codePoint >= 0x3400 && codePoint <= 0x4dbf) return 2
+  if (codePoint >= 0x4e00 && codePoint <= 0x9fff) return 2
+  if (codePoint >= 0xa000 && codePoint <= 0xa4cf) return 2
+  if (codePoint >= 0xa960 && codePoint <= 0xa97f) return 2
+  if (codePoint >= 0xac00 && codePoint <= 0xd7a3) return 2
+  if (codePoint >= 0xf900 && codePoint <= 0xfaff) return 2
+  if (codePoint >= 0xfe10 && codePoint <= 0xfe19) return 2
+  if (codePoint >= 0xfe30 && codePoint <= 0xfe6f) return 2
+  if (codePoint >= 0xff00 && codePoint <= 0xff60) return 2
+  if (codePoint >= 0xffe0 && codePoint <= 0xffe6) return 2
+  /** emoji 区段（含常见符号区块） */
+  if (codePoint >= 0x1f000 && codePoint <= 0x1f9ff) return 2
+  if (codePoint >= 0x1fa70 && codePoint <= 0x1faff) return 2
+  /** CJK 扩展平面 */
+  if (codePoint >= 0x20000 && codePoint <= 0x3fffd) return 2
+  return 1
+}
+
+/**
+ * 按**显示宽度**截断（逐码点累加，超预算即停，**绝不切半个码点**）。
+ */
+export function raccoonTruncateByWidth(text: string, maxWidth: number): string {
+  let width = 0
+  let out = ''
+  for (const character of text) {
+    const w = raccoonCodePointWidth(character.codePointAt(0) ?? 0)
+    if (width + w > maxWidth) break
+    width += w
+    out += character
+  }
+  return out
+}
 /**
  * 远端模型条目（已归一）。
  *
@@ -448,6 +527,13 @@ const RACCOON_MAX_ROTATE = 8
 /** 额度耗尽的冷却兜底：raccoon 的额度错误没有可靠重置字段（与 trae 4008 同形），按日配额记 24h。 */
 const RACCOON_QUOTA_COOLDOWN_MS = 24 * 3_600_000
 /** 429 限流冷却：1 小时（与 trae soft-rate 同档）。 */
+/**
+ * ★ `X-RACCOON-Title` 的宽度预算：**40 显示列**。
+ *
+ * 用户要求「中文 20 个字、英文 40 个字」—— 这正好是显示宽度：
+ * 汉字/全角/emoji 各占 2 列 ⇒ 20 个汉字 = 40 列；英文字母 1 列 ⇒ 40 个 = 40 列。
+ */
+const RACCOON_TITLE_MAX_WIDTH = 40
 const RACCOON_RATE_LIMIT_COOLDOWN_MS = 3_600_000
 
 /**
@@ -1143,7 +1229,7 @@ export class RaccoonAdapter extends LlmAdapter {
        * ⚠️ 中文必须走 **latin1 承载**：`fetch` 的头值是 ByteString，
        *    直接传中文会抛 `Cannot convert argument to a ByteString`。
        */
-      const title = raccoonTurnTitle(options.messages)
+      const title = raccoonTurnTitle(options.messages, { maxWidth: RACCOON_TITLE_MAX_WIDTH })
       const headers: Record<string, string> = {
         'Accept-Encoding': I.acceptEncoding,
         Connection: I.connection,
