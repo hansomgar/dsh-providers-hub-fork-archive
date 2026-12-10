@@ -1960,6 +1960,45 @@ SoloEnv = { Local: "local", Remote: "remote", SSH: "ssh" }
 ⚠️ **`local` 模式走原生 harness 的 IPC**（日志里 `adapter=local` 的 `lite.*` 方法），
 **不是 HTTP** ⇒ 纯 HTTP 的插件**够不着本机执行**。
 
+#### ⚠️⚠️ 2026-12-11 实测确证（用户切到 local 模式 + 本地文件夹 + 带图对话）
+
+适配器选择处的源码：
+
+```js
+let r = y("local", this._rustAdapter.createAdapter("local")),   // 原生
+    n = y("ssh",   this._rustAdapter.createAdapter("ssh")),
+    o = y("remote", this._httpAdapter.createAdapter())          // HTTP
+```
+
+`RustAdapter` 内部走 **`ipcRenderer`（该 bundle 里 47 处）** → Electron 主进程 → 原生 DLL。
+把该 bundle 里全部 `127.0.0.1:` / `localhost:` 都查过：
+前者**全是代理设置的 i18n 占位文本**（`例如 http://127.0.0.1:7890`），
+后者是 **Lark 代理 / 预览 URL / 语音服务**，**没有 agent HTTP API**。
+
+**local 模式下抓到的真实 `sendMessage`**（`routeSelector` 探针）：
+
+```json
+{ "service":"chat", "method":"sendMessage", "route":"local",
+  "params":{ "agent_type":"solo_agent", "agent_id":"solo_agent",
+             "session_type":"side_chat",
+             "model_name":"deepseek-v4.1-flash",
+             "query":"[…{\"type\":\"attachment\",\"data\":{
+                 \"uri\":\"c:\\Users\\HSG\\.trae-cn\\attachments\\…image.png\"}}]" } }
+```
+
+| | remote | **local** |
+|---|---|---|
+| `route` | `remote`（HTTP）| **`local`（RustAdapter/IPC）** |
+| `agent_type` | `solo_agent_remote` | **`solo_agent`** |
+| 图片 URI | 上传 TOS → `trae-res://…` | **本地文件路径**（不上传）|
+| `session_type` | — | `side_chat` |
+
+⚠️ 同一次会话里 **`SEND` / `REQ` / `NET` / `FETCH` 探针全部 0 命中**
+⇒ **local 模式的聊天完全没有 HTTP 请求**。
+
+⇒ **结论确证：local 模式虽然真的在本机干活，但纯 HTTP 插件无法接入。**
+不要再去试「切 local 模式就能接」这条路。
+
 ### 八、⚠️ 逆向方法论：**哪些层是死路**（别再重复）
 
 按顺序试过、全部零命中的插桩点：
