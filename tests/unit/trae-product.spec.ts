@@ -58,12 +58,36 @@ describe('TRAE 产品配置', () => {
     }
   })
 
+  /**
+   * ## ★★★ 版本常量已上调到 0.1.69 / 20260917（2026-12-10 方案 A）
+   *
+   * ### 为什么改
+   *
+   * 用户报障 `4011 ABNORMAL_ACCOUNT_LIMIT`（上游判客户端异常），同一账号在
+   * 官方客户端正常。我们的旧身份是 `0.1.52 / 20260811`（2026-08-11，落后 4 个月），
+   * 而社区活参考 magpie 在 2026-12-09 实测：
+   *
+   * > 同一个 `batch_get_detail_param`，**只改 `x-app-version`、`x-app-version-code`、
+   * > `x-ide-version`、`x-ide-version-code` 四项**，模型列表从 88 个变成 101 个。
+   *
+   * ⇒ 这四个版本号**直接决定服务端是否放行**，旧值等于自报「过期客户端」。
+   *
+   * ### 为什么取 0.1.69 / 20260917 而不是 IDE 的 3.4.30 / 20261201
+   *
+   * 本渠道走的是 **SOLO 身份**（`function: solo_work_lite` + SOLO 的 chat 端点）。
+   * magpie 记录：以 SOLO 身份取目录得 88 个模型，以 IDE 3.4.30 得 101 个
+   * —— 换成 IDE 身份能多拿 7 个模型（Kuka-T 等），但那是一次**独立**的改动
+   * （要同时换 function 与 chat 端点身份，否则 Kuka-T 会回 4001）。
+   * 本轮只做「把同一个身份类升到当前版本」，风险最小、可归因。
+   *
+   * ⚠️ 旧注释（「0.1.52 是实测可获取 glm-5.3 的最低版本」）仍是**历史事实**，
+   * 只是「最低可调用版本」不等于「当前客户端版本」—— 4011 判的是后者。
+   */
   it('客户端常量与实测一致', () => {
     expect(TRAE.clientId).toBe('en1oxy7wnw8j9n')
     expect(TRAE.appId).toBe('6eefa01c-1036-4c7e-9ca5-d891f63bfcd8')
-    // 0.1.52 是实测可获取 glm-5.3 的最低版本；更低版本会报 4001 param is invalid。
-    expect(TRAE.ideVersion).toBe('0.1.52')
-    expect(TRAE.ideVersionCode).toBe('20260811')
+    expect(TRAE.ideVersion).toBe('0.1.69')
+    expect(TRAE.ideVersionCode).toBe('20260917')
     expect(TRAE.deviceBrand).toBe('Apple')
     expect(TRAE.osVersion).toBe('macOS 15.7.4')
   })

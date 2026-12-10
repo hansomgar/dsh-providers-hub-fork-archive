@@ -15,6 +15,9 @@
  */
 
 import { describe, expect, it } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import * as traeModule from '../../src/trae.js'
 import {
   OPENAI_DONE,
@@ -52,6 +55,7 @@ import {
   readNumberField,
   readStringField,
   traeCredentialExpiresAtMs,
+  traeDeviceIdentity,
   traeDisplayNickname,
   traeMaxModeFields,
   traeOAuthHeaders,
@@ -63,6 +67,8 @@ import {
 } from '../../src/trae.js'
 import { TRAE } from '../../src/trae-product.js'
 import type { TraeCredential, TraeRemoteModel } from '../../src/trae.js'
+
+const here = dirname(fileURLToPath(import.meta.url))
 
 function makeCredential(overrides: Partial<TraeCredential> = {}): TraeCredential {
   return {
@@ -186,6 +192,60 @@ describe('TRAE 请求头构造', () => {
     const headers = traeSOLOHeaders(makeCredential({ machine_id: '', device_id: '' }), TRAE, false)
     expect(headers).not.toHaveProperty('X-Machine-Id')
     expect(headers).not.toHaveProperty('X-Device-Id')
+  })
+
+  /**
+   * ## ⚠️⚠️ 客户端身份必须对齐真实客户端（2026-12-10 方案 A）
+   *
+   * 用户报障 `4011 ABNORMAL_ACCOUNT_LIMIT`（上游判客户端异常），而同一账号在
+   * 官方客户端正常。三条铁证说明「身份头」直接决定服务端是否放行：
+   *
+   * | 证据 | 内容 |
+   * |---|---|
+   * | 官方 bundle | `X-Device-Type` 取真实 `os_name`，`X-Device-Brand` 取 `device_model` |
+   * | magpie 实测（0.2.67）| **只改四个版本头**，模型列表就从 88 个变 101 个 |
+   * | 我们的旧实现 | `X-App-Version: 'default'`、设备头写死 `macos·Apple·macOS 15.7.4` |
+   *
+   * ⇒ 旧实现等于**自报「不是官方客户端」**，且设备头与真实平台自相矛盾。
+   */
+  it('★★★ X-App-Version 必须发真实版本（不是 default）', () => {
+    const headers = traeSOLOHeaders(makeCredential(), TRAE, true)
+    expect(headers['X-App-Version']).toBe(TRAE.ideVersion)
+    expect(headers['X-App-Version']).not.toBe('default')
+    // 与 X-Ide-Version 同源（官方两个头取同一个 `ideVersion`）
+    expect(headers['X-App-Version']).toBe(headers['X-Ide-Version'])
+    expect(headers['X-App-Version-Code']).toBe(headers['X-Ide-Version-Code'])
+  })
+
+  it('★★★ 设备三件套必须按真实平台，不能写死 macOS', () => {
+    const headers = traeSOLOHeaders(makeCredential(), TRAE, true)
+    const device = traeDeviceIdentity()
+    expect(headers['X-Device-Type']).toBe(device.type)
+    expect(headers['X-Os-Version']).toBe(device.osVersion)
+    expect(headers['X-System-Type']).toBe(device.systemType)
+    // ⚠️ 关键反证：本机是 Windows 时绝不能声称 macos
+    if (process.platform === 'win32') {
+      expect(headers['X-Device-Type']).toBe('windows')
+      expect(headers['X-Os-Version']).not.toContain('macOS')
+      expect(headers['X-Device-Brand']).toBeUndefined() // 说不准就不发
+    }
+  })
+
+  it('★★★ 每个请求都要换新的 X-Request-Id（官方每请求刷新）', () => {
+    const a = traeSOLOHeaders(makeCredential(), TRAE, true)
+    const b = traeSOLOHeaders(makeCredential(), TRAE, true)
+    expect(a['X-Request-Id']).toBeDefined()
+    expect(a['X-Request-Id']).not.toBe(b['X-Request-Id'])
+  })
+
+  it('★★ traeDeviceIdentity 在 darwin 上给 Apple / macOS', () => {
+    // 直接测纯函数的三个分支不可能（platform() 是真实值），
+    // 故这里只断言「darwin ⇒ Apple」这条映射不被删掉：
+    // 实现里 darwin 分支的返回值必须同时含 type macos 与 brand Apple。
+    const source = readFileSync(resolve(here, '../../src/trae.ts'), 'utf8')
+    const darwin = source.slice(source.indexOf("if (p === 'darwin')"), source.indexOf("if (p === 'darwin')") + 220)
+    expect(darwin).toContain('macos')
+    expect(darwin).toContain('Apple')
   })
 
   it('Ug 头带 X-User-Region: CN 且不带 SOLO 专属头', () => {

@@ -34,7 +34,8 @@
  *   大小写不敏感匹配等逻辑。
  */
 
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import { arch, platform } from 'node:os'
 import type { TokenUsage } from '@deepseek-ai/dsh-llm'
 import { readCacheTokenCount } from './cache-token-count.js'
 import { jwtExpiresAtMs } from './buddy.js'
@@ -225,6 +226,7 @@ export function traeSOLOHeaders(
   stream: boolean,
   machineIdGeneration = 0,
 ): Record<string, string> {
+  const device = traeDeviceIdentity()
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     Accept: stream ? 'text/event-stream' : 'application/json',
@@ -234,15 +236,37 @@ export function traeSOLOHeaders(
     'X-Ide-Token': credential.access_token,
     'X-Uid': credential.uid,
     'X-App-Id': product.appId,
-    'X-App-Version': 'default',
+    /**
+     * ⚠️ **2026-12-10 修**：原来是写死的 `'default'` —— 官方客户端从不发这个值。
+     * 上游按「客户端版本」做身份判定（magpie 实测：**只改这四个版本头**，
+     * 模型列表就从 88 个变成 101 个 ⇒ 这四个值直接决定服务端是否放行）。
+     * 发一个非版本串等于自报「不是官方客户端」。
+     */
+    'X-App-Version': product.ideVersion,
     'X-Ide-Version': product.ideVersion,
     'X-Ide-Version-Code': product.ideVersionCode,
     'X-App-Version-Code': product.ideVersionCode,
     'X-Ide-Version-Type': 'stable',
-    'X-Device-Type': 'macos',
-    'X-OS-Version': product.osVersion,
-    'X-Device-Brand': product.deviceBrand,
+    /**
+     * ⚠️ **2026-12-10 修**：原来写死 `'macos'` —— 本机是 Windows 的，
+     * 设备头与真实平台不符是「异常客户端」判定的现成把柄。
+     * 现在按 `process.platform` 取真实值（对齐官方客户端的 `os_name`）。
+     */
+    'X-Device-Type': device.type,
+    'X-Os-Version': device.osVersion,
+    'X-System-Type': device.systemType,
+    /** 官方客户端**每请求**都换一个新的请求号（对齐 `icube.event.getCommonParams`）。 */
+    'X-Request-Id': randomUUID(),
     'Request-Traffic-Type': 'prod',
+  }
+  /**
+   * ⚠️ **品牌只在说得准时才发**：原来无条件发 `Apple`，
+   * 而本机是 Windows ⇒ 与 `X-Device-Type` 自相矛盾。
+   * 官方客户端的 `device_model` 读不到时**整项不发**（magpie 实证：
+   * 「no brand is named（fb leaves it out when it has no model to name）」）。
+   */
+  if (device.brand.length > 0) {
+    headers['X-Device-Brand'] = device.brand
   }
   if (credential.machine_id.length > 0) {
     headers['X-Machine-Id'] = deriveRotatingMachineId(credential.machine_id, machineIdGeneration)
@@ -251,6 +275,50 @@ export function traeSOLOHeaders(
     headers['X-Device-Id'] = credential.device_id
   }
   return headers
+}
+
+/**
+ * 本机的设备身份（**真实平台**，不是写死的 macOS）。
+ *
+ * ## ⚠️ 为什么必须按真实平台（2026-12-10）
+ *
+ * 旧实现把 `X-Device-Type` 写死成 `macos`、`X-Os-Version` 写死成
+ * `macOS 15.7.4`、`X-Device-Brand` 写死成 `Apple` —— 而用户机器是 Windows。
+ * 官方客户端这三个头取自真实的 `getCommonParams`：
+ *
+ * ```js
+ * [["os_name","X-Device-Type"],["os_version","X-Os-Version"],
+ *  ["device_model","X-Device-Brand"],["cpu","X-Device-Cpu"]]
+ * ```
+ *
+ * 设备头与真实平台自相矛盾 = 「异常客户端」判定的现成把柄（4011
+ * `ABNORMAL_ACCOUNT_LIMIT` 就是这一类）。
+ *
+ * ## 取值口径
+ *
+ * `osVersion` / `systemType` 的字面量对齐 **magpie 实测能用**的那组
+ *（`0.2.66/0.2.67` 期间它用 `windows` / `Windows 10` / `Windows` 仍能取到目录）。
+ * ⚠️ 不据此断言「一定能过 4011」—— 那是上游说了算，见提交说明。
+ */
+export function traeDeviceIdentity(): {
+  type: string
+  osVersion: string
+  systemType: string
+  brand: string
+} {
+  const p = platform()
+  if (p === 'win32') {
+    return { type: 'windows', osVersion: 'Windows 10', systemType: 'Windows', brand: '' }
+  }
+  if (p === 'darwin') {
+    return { type: 'macos', osVersion: 'macOS 15.7.4', systemType: 'macOS', brand: 'Apple' }
+  }
+  return {
+    type: 'linux',
+    osVersion: 'Linux',
+    systemType: 'Linux',
+    brand: arch() === 'arm64' ? 'ARM' : 'PC',
+  }
 }
 
 /**
