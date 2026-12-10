@@ -1685,19 +1685,84 @@ ACCOUNT_DELETED         = 4014
 
 ⇒ **凭据有效、身份被接受；被封的是 `llm_utils_chat` 这条通道。**
 
-### ③ 身份头对齐**实测无效**（方案 A 失败，别再重复这条路）
+### ③ ⚠️⚠️ **修正**：身份头「对齐无效」的结论是**错的** —— 真根因是**设备头形状**
 
-2026-12-10 对齐后，两组身份**都仍然回 4011**：
+> ⚠️ 本节初版（同日早些时候）写的「身份头对齐实测无效，别再重复这条路」**已被证伪**。
+> 保留这段是为了记住教训：我当时只对齐了**版本头 + 平台字面量**，
+> 完全没看 **`X-Device-Id` / `X-Machine-Id` 的形状**，于是把「形状错」误判成「身份无用」。
 
-| 身份组 | 四个版本头 | 设备头 | 结果 |
-|---|---|---|---|
-| SOLO | `0.1.69 / 20260917` | `windows` / `Windows 10` / `Windows`，brand 不发 | ❌ 4011 |
-| IDE（magpie 实测能列 101 个模型那组）| `3.4.30 / 20261201` | 同上 + `X-Device-Cpu: AMD` | ❌ 4011 |
+#### 决定性证据：官方客户端的**真实请求头**（从它自己的日志里取）
 
-两组都带 `X-Request-Id`（每请求新 UUID）、`X-App-Version` 已不再是 `'default'`。
+`%APPDATA%\Trae CN\logs\<会话>\window1\exthost\trae.ai-code-completion\completion.log`
+里逐字记录了官方发出的 12 个头（2026-12-10 22:20，即 12-09 构建的客户端）：
 
-⇒ **封控不看版本头/设备头。** 版本头对「模型目录条数」有影响（magpie 实测 88→101），
-但对 4011 **没有**影响 —— 这两件事不要混为一谈。
+```
+X-App-Id:          6eefa01c-1036-4c7e-9ca5-d891f63bfcd8
+x-plugin-channel:  icube-ai
+x-ide-version-code: 20260212
+x-ide-token:       …
+Content-Type:      application/json
+Authorization:     Cloud-IDE-JWT …
+X-Device-Cpu:      AMD
+X-Device-Id:       3805847052120633                    ← 15 位**数字**
+X-Machine-Id:      6683832b…（64 hex）                  ← **64** 位
+X-Device-Brand:    System%20Product%20Name              ← URL 编码
+X-Device-Type:     windows
+X-Os-Version:      Windows%2011%20IoT%20Enterprise%20LTSC%202024   ← URL 编码
+```
+
+#### 我们旧实现 vs 官方（形状层面根本不匹配）
+
+| 头 | 我们旧实现 | 官方 |
+|---|---|---|
+| `X-Device-Id` | `credential.device_id`（**32 hex**） | **15 位数字** |
+| `X-Machine-Id` | `credential.machine_id`（**32 hex**） | **64** hex |
+| `x-plugin-channel` | **无** | `icube-ai` |
+| `X-Device-Cpu` | **无** | `AMD` |
+| `x-ide-version-code` | `20260811` / `20260917` | **`20260212`** |
+| `X-Os-Version` | 原始值（`Windows 10`） | **URL 编码** |
+
+#### 实测：换成官方形状后 4011 **立即消失**
+
+用**仓库真实产物**发一次（单个变量：头形状）→
+`{"code":4011}` **变成** `{"code":4001}`（「param is invalid」）。
+
+⇒ **4011 是设备头形状判定**，不是版本头、不是平台字面量、不是频率、不是账号。
+（版本头只影响**模型目录条数**：magpie 实测 88→101，那是另一件事。）
+
+#### 修法落点（已在 `traeSOLOHeaders` 落地）
+
+- `X-Device-Id` → `deriveDeviceId15(credential.uid)`（15 位数字，与签到同一套派生）
+- `X-Machine-Id` → `sha256(deriveRotatingMachineId(machine_id, gen) + '#official-shape')`（64 hex）
+- 补 `x-plugin-channel: icube-ai`、`X-Device-Cpu`
+- `x-ide-version-code` → `20260212`
+- `X-Os-Version` / `X-Device-Brand` → `encodeURIComponent(...)`
+
+### ③-bis ⚠️ 现在的**新**阻塞：`llm_utils_chat` 端点回 `4001`
+
+修完头之后 4011 没了，但**还不能用**：`/api/agent/v3/llm_utils_chat` 对我们发去的
+任何 body 都回 `4001 param is invalid`（试过 `function` = `solo_work_lite` /
+`chat` / `solo_coder` / `chat_v3`，以及官方 12 头 ± `X-Uid` ± 版本头，**全部 4001**）。
+
+#### 官方客户端根本不用这个端点
+
+扫 `resources\app` 全部 5285 个 js/json：`llm_utils_chat` **0 命中**、`X-App-Version` **0 命中**。
+它用的是 `node_modules\@byted-icube\ai-modules-chat\dist\index.mjs` 里这些：
+
+```js
+LLMRawChat   → POST /api/ide/v1/llm_raw_chat     （官方主推理，v1 简版 body）
+LLMRawChatV2 → POST /api/ide/v2/llm_raw_chat     （40 个字段，含 queue_id / request_seq / queue_retry）
+Chat         → POST /api/ide/v1/chat             （服务端构造 prompt，body 只收 user_input/intent_name）
+```
+
+实测：
+- `/api/ide/v1/chat` + 官方头 → **200 + 真 SSE**（`progress_notice: Building prompt`）✅ 端点通
+- `/api/ide/v1|v2/llm_raw_chat` → **400 空体**（`x-alicdn-da-ups-status: endOs,0,400`，
+  是**阿里 CDN 网关**直接拒的，请求没进业务层）⇒ 缺一个网关要求的信封（猜测是官方 body 里的
+  `Request: {...}`，其形状仍未解）
+
+⇒ **下一步要么逆向 `Request` 信封走 `llm_raw_chat`，要么改造 `chat` 端点**
+（后者由服务端造 prompt，与「当通用 provider 用」的定位冲突）。
 
 ### ④ 已排除的其它猜测
 

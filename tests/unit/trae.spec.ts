@@ -177,9 +177,14 @@ describe('TRAE 请求头构造', () => {
     expect(headers['X-Uid']).toBe('uid-1')
     expect(headers['X-App-Id']).toBe(TRAE.appId)
     expect(headers['X-Ide-Version']).toBe(TRAE.ideVersion)
-    expect(headers['X-Ide-Version-Code']).toBe(TRAE.ideVersionCode)
-    expect(headers['X-Machine-Id']).toBe('a'.repeat(32))
-    expect(headers['X-Device-Id']).toBe('c'.repeat(32))
+    // ⚠️ 官方实测 `x-ide-version-code` 是 `20260212`（不是 TRAE.ideVersionCode）。
+    expect(headers['X-Ide-Version-Code']).toBe('20260212')
+    // ⚠️ 形状对齐官方：Machine-Id 是 **64** hex（旧实现 32 hex）
+    expect(headers['X-Machine-Id']).toHaveLength(64)
+    expect(headers['X-Machine-Id']).toMatch(/^[0-9a-f]{64}$/)
+    // ⚠️ 形状对齐官方：Device-Id 是 **15 位数字**（旧实现 32 hex）
+    expect(headers['X-Device-Id']).toHaveLength(15)
+    expect(headers['X-Device-Id']).toMatch(/^\d{15}$/)
     expect(headers['Request-Traffic-Type']).toBe('prod')
   })
 
@@ -188,10 +193,26 @@ describe('TRAE 请求头构造', () => {
     expect(traeSOLOHeaders(makeCredential(), TRAE, false).Accept).toBe('application/json')
   })
 
-  it('machine_id / device_id 为空时不带对应头（而非带空串）', () => {
-    const headers = traeSOLOHeaders(makeCredential({ machine_id: '', device_id: '' }), TRAE, false)
-    expect(headers).not.toHaveProperty('X-Machine-Id')
-    expect(headers).not.toHaveProperty('X-Device-Id')
+  /**
+   * ⚠️ **2026-12-10 语义变更**：`X-Device-Id` 不再取自 `credential.device_id`
+   * （那是 32 hex，形状与官方不符），改为**由 `uid` 确定性派生的 15 位数字**
+   * （`deriveDeviceId15`，与签到同一套派生）。
+   *
+   * ⇒ 因此这两个头的「缺失条件」不再相同：
+   * | 头 | 缺失条件 |
+   * |---|---|
+   * | `X-Machine-Id` | `machine_id` 为空 |
+   * | `X-Device-Id` | **`uid` 为空** |
+   */
+  it('machine_id 为空 ⇒ 不带 X-Machine-Id；uid 为空 ⇒ 不带 X-Device-Id', () => {
+    const noMachine = traeSOLOHeaders(makeCredential({ machine_id: '' }), TRAE, false)
+    expect(noMachine).not.toHaveProperty('X-Machine-Id')
+    // device_id 为空不再影响 X-Device-Id（它已经改由 uid 派生）
+    expect(noMachine['X-Device-Id']).toMatch(/^\d{15}$/)
+
+    const noUid = traeSOLOHeaders(makeCredential({ uid: '' }), TRAE, false)
+    expect(noUid).not.toHaveProperty('X-Device-Id')
+    expect(noUid['X-Machine-Id']).toHaveLength(64)
   })
 
   /**
@@ -221,14 +242,20 @@ describe('TRAE 请求头构造', () => {
     const headers = traeSOLOHeaders(makeCredential(), TRAE, true)
     const device = traeDeviceIdentity()
     expect(headers['X-Device-Type']).toBe(device.type)
-    expect(headers['X-Os-Version']).toBe(device.osVersion)
+    /** ⚠️ 官方对 `X-Os-Version` / `X-Device-Brand` 做 URL 编码（空格 → `%20`）。 */
+    expect(headers['X-Os-Version']).toBe(encodeURIComponent(device.osVersion))
     expect(headers['X-System-Type']).toBe(device.systemType)
     // ⚠️ 关键反证：本机是 Windows 时绝不能声称 macos
     if (process.platform === 'win32') {
       expect(headers['X-Device-Type']).toBe('windows')
       expect(headers['X-Os-Version']).not.toContain('macOS')
       expect(headers['X-Device-Brand']).toBeUndefined() // 说不准就不发
+      expect(headers['X-Os-Version']).toBe('Windows%2010')
     }
+    /** 官方必发 `X-Device-Cpu`（旧实现完全缺失）。 */
+    expect(headers['X-Device-Cpu']).toBe('AMD')
+    /** 官方必发 `x-plugin-channel: icube-ai`（旧实现完全缺失）。 */
+    expect(headers['x-plugin-channel']).toBe('icube-ai')
   })
 
   it('★★★ 每个请求都要换新的 X-Request-Id（官方每请求刷新）', () => {

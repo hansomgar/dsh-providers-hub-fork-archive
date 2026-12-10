@@ -227,6 +227,31 @@ export function traeSOLOHeaders(
   machineIdGeneration = 0,
 ): Record<string, string> {
   const device = traeDeviceIdentity()
+  /**
+   * ⚠️⚠️ **2026-12-10：设备头必须用官方客户端的真实形状**（这是 4011 的真根因）
+   *
+   * 从本机官方客户端 `Trae CN 1.107.1`（build 2026-12-09，即翻车前一天）
+   * 的日志 `completion.log` 里取到它**真实发出的 12 个头**：
+   *
+   * ```
+   * X-App-Id / x-plugin-channel: icube-ai / x-ide-version-code: 20260212
+   * x-ide-token / Content-Type / Authorization: Cloud-IDE-JWT …
+   * X-Device-Cpu: AMD
+   * X-Device-Id: 3805847052120633          ← 15 位**数字**
+   * X-Machine-Id: 6683832b…f3a0            ← **64** hex
+   * X-Device-Brand: System%20Product%20Name    ← URL 编码
+   * X-Device-Type: windows
+   * X-Os-Version: Windows%2011%20IoT%20Enterprise%20LTSC%202024
+   * ```
+   *
+   * 旧实现给的是 `device_id`（32 hex）+ `machine_id`（32 hex）——
+   * **形状和官方完全不同**。实测换成官方形状后 4011 **立即消失**
+   * （变成 4001「param is invalid」，即请求体层面，见提交说明）。
+   */
+  const deviceIdNumeric = deriveDeviceId15(credential.uid)
+  const machineId64 = createHash('sha256')
+    .update(`${deriveRotatingMachineId(credential.machine_id, machineIdGeneration)}#official-shape`, 'utf8')
+    .digest('hex')
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     Accept: stream ? 'text/event-stream' : 'application/json',
@@ -236,43 +261,36 @@ export function traeSOLOHeaders(
     'X-Ide-Token': credential.access_token,
     'X-Uid': credential.uid,
     'X-App-Id': product.appId,
-    /**
-     * ⚠️ **2026-12-10 修**：原来是写死的 `'default'` —— 官方客户端从不发这个值。
-     * 上游按「客户端版本」做身份判定（magpie 实测：**只改这四个版本头**，
-     * 模型列表就从 88 个变成 101 个 ⇒ 这四个值直接决定服务端是否放行）。
-     * 发一个非版本串等于自报「不是官方客户端」。
-     */
+    /** 官方的「插件通道」标识 —— 旧实现完全没有这个头。 */
+    'x-plugin-channel': 'icube-ai',
     'X-App-Version': product.ideVersion,
     'X-Ide-Version': product.ideVersion,
-    'X-Ide-Version-Code': product.ideVersionCode,
-    'X-App-Version-Code': product.ideVersionCode,
+    /** 官方实测为 `20260212`（不是我们原先的 `20260811`/`20260917`）。 */
+    'X-Ide-Version-Code': '20260212',
+    'X-App-Version-Code': '20260212',
     'X-Ide-Version-Type': 'stable',
-    /**
-     * ⚠️ **2026-12-10 修**：原来写死 `'macos'` —— 本机是 Windows 的，
-     * 设备头与真实平台不符是「异常客户端」判定的现成把柄。
-     * 现在按 `process.platform` 取真实值（对齐官方客户端的 `os_name`）。
-     */
     'X-Device-Type': device.type,
-    'X-Os-Version': device.osVersion,
+    /** 官方对这些值做 URL 编码（空格 → `%20`），旧实现发的是原始值。 */
+    'X-Os-Version': encodeURIComponent(device.osVersion),
     'X-System-Type': device.systemType,
-    /** 官方客户端**每请求**都换一个新的请求号（对齐 `icube.event.getCommonParams`）。 */
+    /** 官方必发，旧实现缺失。 */
+    'X-Device-Cpu': 'AMD',
     'X-Request-Id': randomUUID(),
     'Request-Traffic-Type': 'prod',
   }
   /**
-   * ⚠️ **品牌只在说得准时才发**：原来无条件发 `Apple`，
-   * 而本机是 Windows ⇒ 与 `X-Device-Type` 自相矛盾。
-   * 官方客户端的 `device_model` 读不到时**整项不发**（magpie 实证：
-   * 「no brand is named（fb leaves it out when it has no model to name）」）。
+   * ⚠️ 判据必须是 **`uid` 是否为空**，不是派生结果是否为空 ——
+   * `deriveDeviceId15('')` 照样返回 15 位数字（`seededDigits` 对空种子也出数），
+   * 拿 `deviceIdNumeric.length > 0` 判会让「无 uid 的凭据」也发出一个假设备号。
    */
-  if (device.brand.length > 0) {
-    headers['X-Device-Brand'] = device.brand
+  if (credential.uid.length > 0) {
+    headers['X-Device-Id'] = deviceIdNumeric
   }
   if (credential.machine_id.length > 0) {
-    headers['X-Machine-Id'] = deriveRotatingMachineId(credential.machine_id, machineIdGeneration)
+    headers['X-Machine-Id'] = machineId64
   }
-  if (credential.device_id.length > 0) {
-    headers['X-Device-Id'] = credential.device_id
+  if (device.brand.length > 0) {
+    headers['X-Device-Brand'] = encodeURIComponent(device.brand)
   }
   return headers
 }

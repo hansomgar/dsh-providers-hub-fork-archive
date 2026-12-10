@@ -724,8 +724,15 @@ describe('TRAE 适配器 · stream 请求构造', () => {
     expect(init.method).toBe('POST')
     expect(init.headers.get('Authorization')).toBe('Cloud-IDE-JWT AT')
     expect(init.headers.get('X-Cloudide-Token')).toBe('AT')
-    expect(init.headers.get('X-Machine-Id')).toBe('a'.repeat(32))
-    expect(init.headers.get('X-Device-Id')).toBe('c'.repeat(32))
+    /**
+     * ⚠️ **2026-12-10 形状对齐官方**（4011 的真根因）：
+     * `X-Machine-Id` 由凭据的 32 hex 变成 **64 hex**（sha256），
+     * `X-Device-Id` 由凭据的 32 hex 变成 **15 位数字**（由 `uid` 派生）。
+     * ⇒ 这里不能再断言「等于凭据原值」。
+     */
+    expect(init.headers.get('X-Machine-Id')).toHaveLength(64)
+    expect(init.headers.get('X-Machine-Id')).toMatch(/^[0-9a-f]{64}$/)
+    expect(init.headers.get('X-Device-Id')).toMatch(/^\d{15}$/)
   })
 
   it('请求体经过 OpenAI 到 SOLO 转换（stream 强制 true、注入 function/config_name）', async () => {
@@ -2183,14 +2190,27 @@ describe('TRAE 适配器 · 空响应重试（静默 EOF）', () => {
 })
 
 describe('TRAE 适配器 · 机器指纹轮换默认关闭', () => {
-  it('默认（未设环境变量）X-Machine-Id 恒为凭据原值', async () => {
+  /**
+   * ⚠️ **2026-12-10 语义变更**：`X-Machine-Id` 不再直接等于凭据的 `machine_id`
+   * （那是 32 hex，形状与官方不符），而是
+   * `sha256(deriveRotatingMachineId(machine_id, gen) + '#official-shape')` ⇒ **64 hex**。
+   *
+   * 「默认关闭轮换」这条**契约没变**，只是判据从「等于原值」改成
+   * 「**多次请求恒为同一个值**」—— 那才是「不轮换」的行为含义。
+   */
+  it('默认（未设环境变量）X-Machine-Id 在多次请求间恒定', async () => {
     delete process.env.DSH_TRAE_ROTATE_MACHINE_ID
-    const { adapter, fetcher } = makeAdapter({
-      responses: [sseResponse(soloSse(['done', { finish_reason: 'stop' }]))],
-    })
-    await collect(adapter, BASIC_OPTIONS)
-    const headers = (fetcher.mock.calls[0] as [string, { headers: Headers }])[1].headers
-    expect(headers.get('X-Machine-Id')).toBe('a'.repeat(32))
+    const seen = []
+    for (let i = 0; i < 3; i++) {
+      const { adapter, fetcher } = makeAdapter({
+        responses: [sseResponse(soloSse(['done', { finish_reason: 'stop' }]))],
+      })
+      await collect(adapter, BASIC_OPTIONS)
+      const headers = (fetcher.mock.calls[0] as [string, { headers: Headers }])[1].headers
+      seen.push(headers.get('X-Machine-Id') ?? '')
+    }
+    expect(seen[0]).toHaveLength(64)
+    expect(new Set(seen).size, '默认必须恒为同一个值（不轮换）').toBe(1)
   })
 })
 
