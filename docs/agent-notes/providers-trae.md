@@ -1809,3 +1809,185 @@ bootConfig.ws.trae.normal    = wss://trae-ws-cn.mchost.guru/custom_model   ← �
   避免 8 账号 × 每 60 秒的重试把临时限制刷成永久封禁。
 - 若 24~48 小时后仍 4011，按「上游对 `llm_utils_chat` 整体封控」处理 → **停用该渠道**，
   等上游松动或社区破局；想恢复只能做 WS 通道逆向（独立大工程）。
+
+---
+
+## ⚠️⚠️⚠️ 2026-12-11 终局：**上游已迁到「云端会话 Agent」协议，与 DSH 的 provider 模型不兼容**
+
+> 本节是 2026-12-10~11 一整轮逆向的**最终结论**，全部有实测报文支撑。
+> **先读这节再决定要不要动 trae** —— 上面那些「4011 是版本头/端点问题」的中间结论都已被本节取代。
+
+### 一、真正的聊天协议（不是 `llm_utils_chat`，也不是 `/api/ide/v1/chat`）
+
+| 用途 | 端点 |
+|---|---|
+| 建会话 | `POST /api/remote/v1/chat_sessions` |
+| **发消息** | `POST /api/remote/v1/chat_sessions/{chat_session_id}/messages` |
+| **SSE 订阅** | `GET /api/remote/v1/chat_sessions/{chat_session_id}/events?message_id={msgId}` |
+| 读历史 | `GET /api/remote/v1/chat_sessions/{chat_session_id}/messages` |
+| 会话列表 | `GET /api/remote/v1/chat_sessions` |
+| 唤醒/释放沙箱 | `POST …/wakeup_sandbox` / `…/release_sandbox` |
+| 模型目录 | `POST /api/ide/v1/batch_get_detail_param`（**一直 200，未变**）|
+
+⚠️ **`/api/agent/v3/llm_utils_chat` 已废**：修完设备头后它恒回 `4001 param is invalid`
+（实测排除：4 种 channel、±`X-Uid`、±版本头、±UA、+`session_id`/`conversation_id`/`user_input`/`request_seq`，**全部 4001**）。
+
+⚠️ **`/api/ide/v1/chat` 不是 SOLO 聊天**：它能出正文，但**传任何 `model_name` 都回 `4023`**、
+`reasoning_effort` 无效。**不要拿它当 provider 接**（我曾误判它是「Trae宝」并据此下过结论，那是错的）。
+
+### 二、`sendMessage` 的精确 body（实测 200 accepted）
+
+```json
+{
+  "chat_session_id": "…",
+  "content": [],
+  "query": "[{\"type\":\"text\",\"data\":{\"content\":\"…\"}},
+             {\"type\":\"attachment\",\"data\":{\"uri\":\"trae-res://…\",\"filename\":\"image.png\"}}]",
+  "model_name": "deepseek-v4.1-flash",
+  "agent_type": "solo_agent_remote",
+  "agent_id": "solo_agent_remote",
+  "model_selection_strategy": "max",
+  "custom_model": {
+    "provider": "", "is_preset": true, "config_source": 1,
+    "config_name": "deepseek-v4.1-flash", "model_name": "deepseek-v4.1-flash",
+    "display_model_name": "DeepSeek-V4.1-Flash",
+    "use_remote_service": true, "multimodal": true,
+    "prompt_max_tokens": 936000,
+    "reasoning_effort_level": "extra_high"
+  },
+  "common_params": "{…设备/环境/用户信息的大 JSON 串…}",
+  "__hit_shared_artifact_and_workroom": true,
+  "__hit_my_space": true
+}
+```
+
+⚠️ **`common_params` 是必填**：缺它回 `400 991102 invalid parameter`（我试过 7 种 body 全 400，就是缺这个）。
+它内含 `device_id`（15 位数字）、`machine_id`（64 hex）、`app_version: "3.4.32"`、
+`os_name/os_version/os_release`、`cpu_brand`、`memory`、`workspace_id`、`identity_str` 等。
+
+### 三、SSE 流式与用量（实测拿到）
+
+`GET …/events?message_id=…` → `content-type: text/event-stream`，事件：
+
+```
+status_changed / platform_timing / metadata / model_config /
+timing_events / plan_item×N / token_usage / done
+```
+
+⚠️ **必须带 `?message_id=`**：不带只收到 `status_changed`，拿不到内容增量。
+
+`token_usage` 事件（**用量与缓存命中率都有**）：
+
+```json
+{ "prompt_tokens": 23917, "completion_tokens": 6, "total_tokens": 23923,
+  "reasoning_tokens": 0,
+  "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0,
+  "max_tokens": 1000000, "last_turn_total_tokens": 23923 }
+```
+
+正文在最后一个 `plan_item` 的 `tool_call_info`：`name: "finish"`、`params.summary` 即回答。
+
+### 四、图片：**先上传 TOS，再引用**（不是 base64 内联）
+
+```json
+{ "type": "attachment",
+  "data": { "uri": "trae-res://remote_resource/tos-cn-i-aiagcest/cn/{uid}/remote_resource/{uuid}.trae",
+            "filename": "image.png" } }
+```
+
+⚠️ 我试过三种 base64 内联形状（`image_url` / `{type:image,data:{url}}` / `{url,mime_type}`），
+**全部被忽略**（模型乱猜颜色）。相关端点：`getResourceUrl` / `upload.*` / `commitSession`。
+
+### 五、Trae宝 vs SOLO（实测两条真实 body 对比）
+
+| 字段 | SOLO（可选模型）| **Trae宝** |
+|---|---|---|
+| `model_name` | `"deepseek-v4.1-flash"` | **`""`** |
+| `model_selection_strategy` | `"max"` | **`"auto"`** |
+| `custom_model` | 有（含 `reasoning_effort_level`）| **无** |
+| `agent_type` / `agent_id` | `solo_agent_remote` | `cloud_assistant` / `personal_assistant` |
+| `session_type` | — | `assistant_chat` |
+
+⇒ **Trae宝 自己就不传模型**，所以它确实不能选模型/思考强度（这条是实测，不是推断）。
+
+### 六、⚠️⚠️ 为什么**不能**接成 DSH 的 provider（两条决定性实测）
+
+#### 实测 A：历史注入不进去
+
+在 `content` 里塞「我叫小明」/「好的，我记住了」，再问「我叫什么名字」：
+
+> **「我不知道，你还没有告诉过我你的名字。」**
+
+⇒ `content` 被服务端忽略；**上下文完全由服务端会话持有**，DSH 的全量重发 / 压缩 / system 注入**全部失效**。
+
+#### 实测 B：caller 的 tools 不被接受
+
+传一个只有 DSH 能执行的 `dsh_local_echo` 工具并要求调用：
+
+> **「没有找到名为 `dsh_local_echo` 的工具。我检查了当前所有可用工具（含延迟加载的工具），其中并不存在这个工具」**
+> 并主动提议「要我用终端跑一个 `echo hello` 吗？」
+
+⇒ **工具集由服务端固定**，DSH 的 bash/edit/read **模型看不到也调不到**；
+它要用的是**自己沙箱的终端**。
+
+#### 三条结构性冲突
+
+| | DSH | Trae 会话协议 |
+|---|---|---|
+| 历史所有权 | DSH 存，每轮全量重发 | 服务端存，只发新增一条 |
+| 工具执行 | **DSH 本地**（改你的仓库）| **服务端沙箱**（改云端副本）|
+| 流式语义 | `text-delta` / `tool-call-delta` | `plan_item`（agent 步骤）|
+
+⇒ 强行接入会得到「能出字但 agent 能力全废」的渠道，并引入
+**占用条不准 / 压缩失效 / 工具静默不生效**这类难查的隐性错误。
+
+### 七、它到底怎么在「本机」干活 —— **三种执行环境**
+
+```js
+SoloEnv = { Local: "local", Remote: "remote", SSH: "ssh" }
+```
+
+| env | agent 在哪跑 | 改谁的文件 |
+|---|---|---|
+| `local` | **本机 `modules/ai-agent/harness.dll`（346 MB 原生）** | 直接改本机仓库 |
+| `remote` | 云沙箱（`/workspace`）| 云端副本；工作区经 **restic** 快照上传 |
+| `ssh` | 远端 SSH 主机 | 那台机器 |
+
+实测那条会话是 `remote`，证据：`workspace_path: "/workspace"`、
+`source: {repo_url: "restic://…", type: "restic"}`、
+`mcp_server_url`/`vnc_url`/`explorer_url`/`preview_url` **全指向云沙箱域名**。
+
+⚠️ **`local` 模式走原生 harness 的 IPC**（日志里 `adapter=local` 的 `lite.*` 方法），
+**不是 HTTP** ⇒ 纯 HTTP 的插件**够不着本机执行**。
+
+### 八、⚠️ 逆向方法论：**哪些层是死路**（别再重复）
+
+按顺序试过、全部零命中的插桩点：
+
+| 层 | 结果 |
+|---|---|
+| `ai-modules-chat` / `solo-lite` 的 `CopilotService.request` | ❌ 聊天不走它（`LLMRawChatV2` 在官方客户端里**零调用**，是死代码）|
+| `trae-network-client/fetch.js`（ZMQ 出口）| ❌ 只在 ZMQ 传输启用时才走 |
+| renderer `workbench.desktop.main.js` 的 fetch/XHR/WS | ❌ 聊天不用这些 |
+| Reqable 系统代理 / `http.proxy` / `trae.advanced.proxyUrl` | ❌ **TTNet 不认**，日志里 `proxy:` 恒 `undefined` |
+
+**真正有效的两处**：
+
+1. **`solo-lite/dist/338.*.mjs` 的 `routeSelector`**（通用 API 出口）——
+   在 `u.Ay.info("[API client][routeSelector]",e.service,e.method,t)` 旁打印
+   `{service, method, params}` ⇒ **一次拿到所有方法的完整参数**。
+2. **它自己的 observability 日志**：`renderer.log` 里的
+   `[SoloLiteApiObservability] {"route":…,"target_route":…}` **直接给出真实端点**，
+   不插桩也能读。**这是最省事的一条，应该最先用。**
+
+⚠️ 另：`Modular/ai_agent-*.alaudalog` 是**私有压缩二进制**（魔数 `AalG`，含 `3.4.32`），
+**不是 zlib**，解不开；且被进程独占锁定，要用 `FileShare.ReadWrite` 才能复制。
+
+### 九、结论与处置
+
+- **4011 的真根因已修**（`5f4b14ea`）：设备头形状（15 位数字 / 64 hex）。这是本轮实打实的收获。
+- **不要把 trae 接成模型 provider**：协议语义不兼容（见六）。
+- 若要用 Trae 的能力，正确形态是**「云端任务执行器」工具/skill**（DSH 派活 → 云端干完 → 交回成品），
+  与 MuseWork 的定位相同；**不是**模型下拉框里的一项。
+- 唯一未跑通的环节：**`createSession` 的精确 body**（回 500，需云沙箱/工作区参数）。
+  拿法：在官方客户端**新建一个会话**，用上面第 1 处插桩即可抓到。
