@@ -1650,3 +1650,97 @@ body:    {"session_id": "<trae-adapter 请求体里的 session_id>"}
 1. Max 档 / 1M 集群是否不参与前缀缓存（本轮探针未切 Max 档，只验证了默认档）；
 2. 上游是否已彻底关闭 trae 的前缀缓存（若是，本仓无解）；
 3. 若只是换集群/换 key，官方需要给出新的命中条件（`prompt_cache_key` 已被实测排除）。
+
+---
+
+## ⚠️⚠️ 4011 = `ABNORMAL_ACCOUNT_LIMIT`，且**身份头对齐无效**（2026-12-10 实测定论）
+
+### 报障
+
+> 「今天 trae 不行了，一直提示 `trae: We're sorry, your requests have exceeded the
+> rate limit. Please wait and try again later. (code=4011)`，但我可以确定这不是账号问题，
+> 因为使用同账号在 traework 官方桌面端是可以正常对话的」
+
+### ① 4011 的官方语义：**不是**「频率超限」
+
+读本机 `Trae CN 1.107.1` 的 `extensions/ai-completion/dist/extension.js`，错误码枚举原文：
+
+```js
+ABNORMAL_ACCOUNT_LOGOUT = 4010
+ABNORMAL_ACCOUNT_LIMIT  = 4011   ← 它
+REQUEST_DOWNGRADE       = 4012
+REQUEST_ABNORMAL        = 4013
+ACCOUNT_DELETED         = 4014
+```
+
+⇒ 官方名是 **「异常账号限制」**。本仓原先归 `soft-rate`（60s 冷却 + 换号）是**语义误判**，
+已改为 `abnormal-account`（2h 冷却 + **不换号** + 真因文案），见提交 `b166f47b`。
+
+### ② 决定性对照实验：同一 token、同一套身份头
+
+| 端点 | 结果 |
+|---|---|
+| `POST /api/ide/v1/batch_get_detail_param`（目录）| **200，552 KB 正常返回** |
+| `POST /api/agent/v3/llm_utils_chat`（推理）| HTTP **200** + SSE 内 `event:error` `{"code":4011}` |
+
+⇒ **凭据有效、身份被接受；被封的是 `llm_utils_chat` 这条通道。**
+
+### ③ 身份头对齐**实测无效**（方案 A 失败，别再重复这条路）
+
+2026-12-10 对齐后，两组身份**都仍然回 4011**：
+
+| 身份组 | 四个版本头 | 设备头 | 结果 |
+|---|---|---|---|
+| SOLO | `0.1.69 / 20260917` | `windows` / `Windows 10` / `Windows`，brand 不发 | ❌ 4011 |
+| IDE（magpie 实测能列 101 个模型那组）| `3.4.30 / 20261201` | 同上 + `X-Device-Cpu: AMD` | ❌ 4011 |
+
+两组都带 `X-Request-Id`（每请求新 UUID）、`X-App-Version` 已不再是 `'default'`。
+
+⇒ **封控不看版本头/设备头。** 版本头对「模型目录条数」有影响（magpie 实测 88→101），
+但对 4011 **没有**影响 —— 这两件事不要混为一谈。
+
+### ④ 已排除的其它猜测
+
+| 猜测 | 排除依据 |
+|---|---|
+| 账号被封 | 同账号在官方客户端正常；8 个账号全中招 |
+| 频率限流 | 8 个账号的限流标记**全部已过期**（0s）仍失败；60s 冷却无效果 |
+| 客户端身份 | 见 ③，两组身份都 4011 |
+| 换 host | `bootConfig.iCubeAgent = https://api.trae.com.cn` 试过 ⇒ 该路径 **404**（那是 OAuth 域） |
+| 设备指纹被标记 | `machine_id` / `device_id` 是登录时随机生成、每账号唯一，不共享 |
+
+### ⑤ 社区与上游现状（2026-12-10）
+
+| 来源 | 状态 |
+|---|---|
+| 上游 `iJetLi/dsh-providers-hub` **#239**（12-10 14:08Z）| 原文同款报错，**零回复** |
+| `Santonin205/Trae-Relay` **#14**（12-10）| 原文同款报错，**零回复** |
+| `magpie-community/plugins` **0.2.66**（12-08）| 记录 `orange27` 也遇到同款 4011；处置只是**把 502 改成 429**，未解决 |
+
+⇒ **没有任何一方有根因解。**
+
+### ⑥ 结构性线索（下一步若要继续，从这里入手）
+
+官方 `product.json`：
+
+```
+bootConfig.agent.trae.normal = https://trae-api-cn.mchost.guru   ← 与本仓 agentHost 相同
+bootConfig.iCubeAgent.normal = https://api.trae.com.cn          ← 仅 OAuth
+bootConfig.ws.trae.normal    = wss://trae-ws-cn.mchost.guru/custom_model   ← ★ WebSocket 通道
+```
+
+⚠️ 且在官方三个 bundle（`extension.js` 18MB+ / `workbench.desktop.main.js` /
+`main.js`）里，`llm_utils_chat`、`/api/agent/v3`、`chat/completions`、`chat_v3`、
+`solo_work_lite`、`batch_get_detail_param` **全部零命中**。
+
+⇒ 官方客户端的推理**很可能不走** `/api/agent/v3/llm_utils_chat`（那条路径是逆向得来的），
+而 `wss://…/custom_model` 是现成的候选。要验证只能抓包 + 逆向 WS 协议，
+工作量与不确定性都大，**本轮未做**。
+
+### ⑦ 结论与建议
+
+- **不要**为了 4011 再去调身份头（已实测无效，别再花时间）。
+- 保留 `abnormal-account` 的长冷却 + 不换号：它让渠道**安静下来**，
+  避免 8 账号 × 每 60 秒的重试把临时限制刷成永久封禁。
+- 若 24~48 小时后仍 4011，按「上游对 `llm_utils_chat` 整体封控」处理 → **停用该渠道**，
+  等上游松动或社区破局；想恢复只能做 WS 通道逆向（独立大工程）。
