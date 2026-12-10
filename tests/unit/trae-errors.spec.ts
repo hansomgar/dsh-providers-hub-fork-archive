@@ -14,6 +14,7 @@ import {
   isTraeTerminalError,
   recordsTraeRateLimit,
   shouldRotateTraeAccount,
+  traeAbnormalAccountHint,
 } from '../../src/trae-errors.js'
 import { traeCooldownFor } from '../../src/trae-cooldown-table.js'
 
@@ -33,8 +34,20 @@ describe('TRAE 错误分类', () => {
     expect(classifyTraeError(200, 'Your requests have exceeded the quota')).toBe('quota-exceeded')
   })
 
-  it('body 含 4011 判为 soft-rate（请求频率超限）', () => {
-    expect(classifyTraeError(400, '{"code":4011}')).toBe('soft-rate')
+  /**
+   * ⚠️⚠️ **2026-12-10 更正**：4011 **不是**「请求频率超限」。
+   *
+   * 本机 Trae CN `1.107.1` 的客户端 bundle 里错误码枚举原文是
+   * `ABNORMAL_ACCOUNT_LIMIT = 4011` —— 「上游把当前客户端判成异常客户端」。
+   * 判据是客户端身份（版本头 / 设备指纹），**与账号、与频率都无关**。
+   */
+  it('body 含 4011 判为 abnormal-account（上游判客户端异常，不是频率超限）', () => {
+    expect(classifyTraeError(400, '{"code":4011}')).toBe('abnormal-account')
+    // 上游真实文案（社区同类项目 2026-12-08 报障原文）
+    expect(classifyTraeError(
+      400,
+      "We're sorry, your requests have exceeded the rate limit. Please wait and try again later. (code=4011)",
+    )).toBe('abnormal-account')
   })
 
   it('quota-exceeded 优先于 4011（4008 更严重）', () => {
@@ -101,8 +114,13 @@ describe('TRAE 流内结构化码分类（2026-10-24 真实报障回归）', () 
   it('4008 / 4011 精确映射（与冷却表逐格对齐）', () => {
     expect(classifyTraeStreamCode(4008)).toBe('quota-exceeded')
     expect(traeCooldownFor(classifyTraeStreamCode(4008))).toBe(24 * 3_600_000)
-    expect(classifyTraeStreamCode(4011)).toBe('soft-rate')
-    expect(traeCooldownFor(classifyTraeStreamCode(4011))).toBe(60_000)
+    /**
+     * ⚠️ **4011 于 2026-12-10 从 soft-rate 改为 abnormal-account**，
+     * 冷却也从 60 秒改成 **2 小时**：60 秒对它完全无效（8 个账号的标记
+     * 全部已过期、请求却仍失败），而反复重试会把临时限制刷成永久封禁。
+     */
+    expect(classifyTraeStreamCode(4011)).toBe('abnormal-account')
+    expect(traeCooldownFor(classifyTraeStreamCode(4011))).toBe(2 * 3_600_000)
   })
 
   it('表外码**没有类别**（不得回落文案表，也不得凭空升级）', () => {
@@ -120,34 +138,54 @@ describe('TRAE 流内结构化码分类（2026-10-24 真实报障回归）', () 
     expect(classifyTraeStreamCode(1005)).toBe('hard-plan')
   })
 
-  it('isRotatableTraeStreamCode：表内 3 个换号，4001 / 4006 刻意不换号', () => {
+  it('isRotatableTraeStreamCode：1005 / 4008 换号；4011 / 4001 / 4006 刻意不换号', () => {
     expect(isRotatableTraeStreamCode(1005)).toBe(true)
     expect(isRotatableTraeStreamCode(4008)).toBe(true)
-    expect(isRotatableTraeStreamCode(4011)).toBe(true)
+    /**
+     * ⚠️⚠️ **4011 于 2026-12-10 改为不换号**：判据是客户端身份（版本头/设备指纹），
+     * 换账号之后同一身份仍被判异常 ⇒ 8 个账号轮番撞同一个限制。
+     */
+    expect(isRotatableTraeStreamCode(4011)).toBe(false)
     // 4001（模型不可调用）：换账号也是同一个模型被拒
     expect(isRotatableTraeStreamCode(4001)).toBe(false)
     // 4006（体积超限）：另有专用出口 CONTEXT_WINDOW_EXCEEDED，换号无意义
     expect(isRotatableTraeStreamCode(4006)).toBe(false)
   })
 
-  it('换号判据与类别表是同一份（表内码都必须换号）', () => {
+  it('换号判据与类别表是同一份（表内码除 abnormal-account 外都换号）', () => {
     // 反向验证：把 isRotatableTraeStreamCode 改成查一张独立表，此用例仍可能绿 ⇒
     // 故这里同时断言「表内码的类别都该换号」，两腿一起钉住。
+    //
+    // ⚠️ 2026-12-10：4011 从「换号」改成「不换号」（abnormal-account），
+    // 所以这里**不能**再一律要求 true —— 而是要求「与 shouldRotateTraeAccount
+    // 逐格一致」。这条判据仍能抓住「两处各写一张表」的漂移。
     for (const code of [1005, 4008, 4011]) {
       const kind = classifyTraeStreamCode(code)
       expect(kind, String(code)).toBeDefined()
-      expect(shouldRotateTraeAccount(kind!), String(code)).toBe(true)
-      expect(isRotatableTraeStreamCode(code), String(code)).toBe(true)
+      expect(isRotatableTraeStreamCode(code), String(code))
+        .toBe(shouldRotateTraeAccount(kind!))
     }
+    // 反向对照：至少有一个换号、一个不换号，否则上面的等价断言会退化成恒真
+    expect(isRotatableTraeStreamCode(4008)).toBe(true)
+    expect(isRotatableTraeStreamCode(4011)).toBe(false)
   })
 })
 
 describe('TRAE 换号策略', () => {
-  it('除 none 外每一类都换号（对齐 Go 每个分支都以 continue 结尾）', () => {
+  /**
+   * ⚠️ **2026-12-10：`abnormal-account`（4011）是唯一不换号的类别**。
+   *
+   * 原用例断言「除 none 外每一类都换号」—— 那是基于「4011 = 频率超限」的错误前提。
+   * 真因是上游判**客户端**异常（`ABNORMAL_ACCOUNT_LIMIT`）：
+   * 换号之后同一个客户端身份仍然被判异常 ⇒ 只会让 8 个账号轮番撞同一个限制。
+   */
+  it('除 none 与 abnormal-account 外每一类都换号', () => {
     for (const kind of ['hard-plan', 'soft-rate', 'session-dead', 'quota-exceeded', 'not-found', 'server', 'client'] as const) {
       expect(shouldRotateTraeAccount(kind), kind).toBe(true)
     }
     expect(shouldRotateTraeAccount('none')).toBe(false)
+    // ★ 4011：不换号（判据是客户端身份，换号无益）
+    expect(shouldRotateTraeAccount('abnormal-account')).toBe(false)
   })
 
   it('只有真正需要冷却的类别才记限流标记', () => {
@@ -156,6 +194,11 @@ describe('TRAE 换号策略', () => {
     expect(recordsTraeRateLimit('soft-rate')).toBe(true)
     expect(recordsTraeRateLimit('not-found')).toBe(true)
     expect(recordsTraeRateLimit('quota-exceeded')).toBe(true)
+    /**
+     * ★ `abnormal-account` **必须记**：不记的话用户每点一次重试就再撞一次上游，
+     * 同样会加剧风控；记了之后该账号在 2h 冷却期内被选号排除。
+     */
+    expect(recordsTraeRateLimit('abnormal-account')).toBe(true)
     expect(recordsTraeRateLimit('session-dead')).toBe(false)
     expect(recordsTraeRateLimit('server')).toBe(false)
     expect(recordsTraeRateLimit('client')).toBe(false)
@@ -166,9 +209,31 @@ describe('TRAE 换号策略', () => {
     // 用途：TraeAuth.refresh 据此抛 RefreshTokenExpiredError 停止续期。
     // 网络抖动/5xx 必须走可重试路径，否则一次瞬时故障就让用户重新登录。
     expect(isTraeTerminalError('session-dead')).toBe(true)
-    for (const kind of ['hard-plan', 'soft-rate', 'quota-exceeded', 'not-found', 'server', 'client', 'none'] as const) {
+    for (const kind of ['hard-plan', 'soft-rate', 'quota-exceeded', 'not-found', 'server', 'client', 'none', 'abnormal-account'] as const) {
       expect(isTraeTerminalError(kind), kind).toBe(false)
     }
+  })
+
+  /**
+   * ## ★★★ 4011 的用户可读解释（2026-12-10 用户报障直接驱动）
+   *
+   * 用户看到上游那句 "exceeded the rate limit" 会本能地去**重登账号**或**去签到**，
+   * 而这两件事对 4011 完全无效（同一账号在官方客户端可正常使用）。
+   * ⇒ 文案必须把三件事讲清：
+   *
+   * 1. 官方码名（`ABNORMAL_ACCOUNT_LIMIT`，方便搜/对账）
+   * 2. **不是账号问题**（阻止用户白做一轮重登）
+   * 3. **不再自动换号 + 长冷却**（解释插件接下来会怎么处置）
+   */
+  it('★★★ traeAbnormalAccountHint 必须讲清真因、并阻止用户白折腾', () => {
+    const hint = traeAbnormalAccountHint()
+    expect(hint).toContain('ABNORMAL_ACCOUNT_LIMIT')
+    expect(hint).toContain('4011')
+    expect(hint).toContain('不是你的账号问题')
+    expect(hint).toContain('官方 Trae 客户端')
+    expect(hint).toContain('不再自动换号')
+    // 不许出现「请稍后再试」这种把责任推给用户的空话
+    expect(hint).not.toContain('请稍后再试')
   })
 
   /**

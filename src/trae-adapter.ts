@@ -61,7 +61,7 @@ import { wrapFetchForErrorBody } from './error-body-capture.js'
  * 腾讯/Qoder 的活动窗口）同值。两处不一致会让「价格」与「徽标」差 8 小时说话。
  */
 const TRAE_PROMOTION_TIME_ZONE = 'Asia/Shanghai'
-import { classifyTraeError, classifyTraeStreamCode, isRotatableTraeStreamCode, recordsTraeRateLimit, shouldRotateTraeAccount } from './trae-errors.js'
+import { classifyTraeError, classifyTraeStreamCode, isRotatableTraeStreamCode, recordsTraeRateLimit, shouldRotateTraeAccount, traeAbnormalAccountHint } from './trae-errors.js'
 import { traeCooldownFor } from './trae-cooldown-table.js'
 import { normalizeHarnessMessages } from './message-shape.js'
 import { createBlankReasoningSuppressor, createDsmlMarkerNormalizer, createReasoningLoopDetector, fixDsmlMarkers, hasUsableToolName, classifyToolArguments, toolArgsInvalidBlocks, toolArgsInvalidIsSoleOutput, isProseTruncatedByStopString, isReasoningLoopGuardEnabled, isTruncatedArguments, normalizeToolArguments, readWithIdleTimeout, reasoningLoopFailure, resolveEmptyResponseReason, resolveToolPairing, splitThinkTaggedContent, stripBareThinkCloseTagIfEnabled, stripCourseLeakFromHistoryContent, stripCourseLeakIfEnabled, toolArgsInvalidFailure } from './sse.js'
@@ -1593,6 +1593,42 @@ export class TraeAdapter extends LlmAdapter {
       let lastStatus = response.status
       let lastKind = classifyTraeError(response.status, errorText)
 
+      /**
+       * ⚠️⚠️ **4011：不换号，但仍然记冷却，然后如实抛**（2026-12-10 修）。
+       *
+       * ## 为什么单独一条分支，不能交给下面的换号块
+       *
+       * `4011` 的官方语义是 `ABNORMAL_ACCOUNT_LIMIT` —— **上游判当前客户端异常**
+       * （判据是版本头/设备指纹），与账号无关。换号之后同一个客户端身份仍然
+       * 被判异常 ⇒ 只会让 8 个账号**轮番撞**同一个限制（真机实测：8 个账号的
+       * 标记全部已过期，请求却仍失败），把临时限制刷成永久封禁。
+       *
+       * ## 为什么仍然要记冷却
+       *
+       * 不记的话，用户每点一次「重试」就再打一次上游，同样会加剧风控。
+       * 记 2 小时后，该账号在冷却期内被选号排除 ⇒ 第 2 次重试自动换到另一个
+       * 账号，只多 1 次上游请求（而不是现在的「每 60 秒 × 换号预算」风暴）。
+       *
+       * ⚠️ 文案必须讲**真因**：用户第一反应会是「重登账号」或「去签到」，
+       * 而这两件事对此完全无效（同一账号在官方客户端可正常使用）。
+       */
+      if (lastKind === 'abnormal-account') {
+        if (this.options.accountPool !== undefined
+          && currentAccountId !== ''
+          && recordsTraeRateLimit(lastKind)) {
+          await this.options.accountPool.updateModelRateLimit(
+            currentAccountId,
+            options.model,
+            Date.now() + traeCooldownFor(lastKind),
+          )
+        }
+        throw new LlmError(
+          `trae: ${errorDetail(errorText)}${traeAbnormalAccountHint()}`,
+          httpErrorCode(lastStatus),
+          { status: lastStatus },
+        )
+      }
+
       if (this.options.accountPool && shouldRotateTraeAccount(lastKind)) {
         const tried = new Set<string>()
         if (currentAccountId) tried.add(currentAccountId)
@@ -1767,7 +1803,14 @@ export class TraeAdapter extends LlmAdapter {
             const text = await response.text().catch(() => '')
             const kind = classifyTraeError(response.status, text)
             if (!shouldRotateTraeAccount(kind)) {
-              throw new LlmError(`trae: ${errorDetail(text)}`, httpErrorCode(response.status), { status: response.status })
+              /**
+               * ⚠️ `abnormal-account`（4011）也要补**真因文案**：
+               * 这条路径是「换号后新账号才撞 4011」（首次失败是其它可换号类别）。
+               * 判据是客户端身份，新账号同样会被拒 ⇒ 必须让用户看到真因，
+               * 否则他只会反复重登、换号、签到。
+               */
+              const hint = kind === 'abnormal-account' ? traeAbnormalAccountHint() : ''
+              throw new LlmError(`trae: ${errorDetail(text)}${hint}`, httpErrorCode(response.status), { status: response.status })
             }
             // 新账号在 HTTP 层就失败 → 继续下一轮（受 rotateBudget 约束）。
             continue

@@ -1390,6 +1390,63 @@ describe('TRAE 适配器 · 限流换号', () => {
     expect(chunks.some((c) => c.type === 'text-delta')).toBe(true)
   })
 
+  /**
+   * ## ★★★ 4011 与 429 的处置**必须不同**（2026-12-10 用户报障）
+   *
+   * 用户原话：
+   * > 「一直提示 trae: We're sorry, your requests have exceeded the rate limit...
+   * >  (code=4011)，但我可以确定这不是账号问题 —— 同一账号在官方桌面端可以正常对话」
+   *
+   * 真因：`4011` 的官方码名是 `ABNORMAL_ACCOUNT_LIMIT`（上游判**客户端**异常，
+   * 判据是版本头/设备指纹），与账号无关。
+   *
+   * ⇒ 与 429 的区别（这条用例把三条差异全部钉住）：
+   * | | 429 | 4011 |
+   * |---|---|---|
+   * | 换号 | ✅ | **❌**（换号后同一身份仍被拒）|
+   * | 上游请求次数 | 2（换一个号）| **1**（不换）|
+   * | 冷却 | 60s | **2h** |
+   * | 文案 | 原样 | **补真因说明** |
+   */
+  it('★★★ 4011 不换号（只打 1 次上游）、不取下一个账号、记 2h 冷却、文案说真因', async () => {
+    const pool = {
+      findAccountIdByCredential: async () => 'trae-1',
+      updateModelRateLimit: vi.fn(async () => {}),
+      /** ⚠️ 这个替身如果被调用，就说明「换号」发生了 —— 正是本用例要防的。 */
+      getAvailableAccount: vi.fn(async () => ({
+        entry: { id: 'trae-2', credentialRef: 'TRAE_ACCOUNT_2' },
+        credential: makeCredential({ access_token: 'AT2' }),
+      })),
+    }
+    const { adapter, fetcher } = makeAdapter({
+      accountPool: pool,
+      responses: [new Response(
+        '{"code":4011,"msg":"We\'re sorry, your requests have exceeded the rate limit. Please wait and try again later."}',
+        { status: 429 },
+      )],
+    })
+
+    const error = await collect(adapter, BASIC_OPTIONS).catch((e: unknown) => e)
+
+    // ① 不换号：只发 1 次上游请求（429 那条用例是 2 次）
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    // ② 没有去池里取下一个账号
+    expect(pool.getAvailableAccount).not.toHaveBeenCalled()
+    // ③ 仍然记了冷却（否则用户每点一次重试就再撞一次上游）
+    expect(pool.updateModelRateLimit).toHaveBeenCalledTimes(1)
+    const until = (pool.updateModelRateLimit.mock.calls[0] as unknown[])[2] as number
+    const cooldownMs = until - Date.now()
+    expect(cooldownMs).toBeGreaterThan(3_600_000) // 远大于 60s；约 2h
+    expect(cooldownMs).toBeLessThanOrEqual(2 * 3_600_000 + 5_000)
+    // ④ 文案必须讲真因（用户会本能去重登/签到，那两件事对此无效）
+    const message = String((error as Error).message)
+    expect(message).toContain('ABNORMAL_ACCOUNT_LIMIT')
+    expect(message).toContain('不是你的账号问题')
+    expect(message).toContain('不再自动换号')
+    // ⑤ 仍然是可读的上游原文（不得把上游话吞掉）
+    expect(message).toContain('exceeded the rate limit')
+  })
+
   it('全部账号受限时报 QUOTA_EXCEEDED', async () => {
     const pool = {
       findAccountIdByCredential: async () => 'trae-1',

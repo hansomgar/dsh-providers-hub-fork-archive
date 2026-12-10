@@ -32,8 +32,41 @@ export type TraeErrorKind =
   | 'none'
   /** Plan 权益不足（1005） → 长冷却（12h）。 */
   | 'hard-plan'
-  /** 429 软限流或频率超限（4011） → 短冷却（60s）。 */
+  /** 429 软限流 → 短冷却（60s）。 */
   | 'soft-rate'
+  /**
+   * **上游把当前客户端判定为异常客户端**（业务码 `4011`）。
+   *
+   * ## ⚠️⚠️ 2026-12-10 更正：4011 **不是**「频率超限」
+   *
+   * 本仓原先把它归成 `soft-rate`（60s 冷却 + 换号重试）。读了本机 Trae CN
+   * `1.107.1` 的客户端 bundle，它的错误码枚举原文是：
+   *
+   * ```js
+   * ABNORMAL_ACCOUNT_LOGOUT = 4010
+   * ABNORMAL_ACCOUNT_LIMIT  = 4011   ← 就是这个
+   * REQUEST_DOWNGRADE       = 4012
+   * REQUEST_ABNORMAL        = 4013
+   * ACCOUNT_DELETED         = 4014
+   * ```
+   *
+   * ⇒ 4011 的官方语义是 **「异常账号限制」**，与「请求太快」是两件事。
+   *
+   * ## 为什么必须单独一类（不并入 soft-rate）
+   *
+   * 判据是**客户端身份**（版本头 / 设备指纹），不是账号、也不是频率
+   * ⇒ 换号**无益**（8 个账号轮着撞同一个身份），60 秒冷却**也无效**
+   * （标记到点解除、请求又撞同一个限制 —— 实测 8 个账号的标记全部已过期却仍失败）。
+   *
+   * 若继续按 soft-rate 处理，会「每 60 秒 × 换号预算」向上游重发，
+   * 把临时限制刷成永久封禁。故本类：
+   * - **不换号**（见 {@link shouldRotateTraeAccount}）
+   * - **长冷却**（2 小时，见 `trae-cooldown-table.ts`）
+   * - **文案讲真因**（见 {@link traeAbnormalAccountHint}）
+   *
+   * ⚠️ 同一账号在**官方 Trae 客户端**可正常使用，是这条判定的关键旁证。
+   */
+  | 'abnormal-account'
   /** 会话终止：refresh_token / access_token 失效 → 需重新登录。 */
   | 'session-dead'
   /** 配额超限（4008：ide_credits 耗尽）→ 等每日重置或签到。 */
@@ -73,7 +106,7 @@ const QUOTA_EXCEEDED_MARKERS: readonly string[] = ['4008', '"code":4008', 'quota
  *
  * 1. body 含 1005 + plan → hard-plan
  * 2. body 含 4008 → quota-exceeded（**先于 4011**，见实现处说明）
- * 3. body 含 4011 → soft-rate（频率超限）
+ * 3. body 含 4011 → **abnormal-account**（上游判当前客户端异常，2026-12-10 更正）
  * 4. HTTP 401 + body 含 session-dead 标记 → session-dead（或直接 401）
  * 5. HTTP 429 → soft-rate
  * 6. HTTP 404 → not-found
@@ -104,9 +137,13 @@ export function classifyTraeError(status: number, body: string): TraeErrorKind {
     if (body.includes(marker)) return 'quota-exceeded'
   }
 
-  // 3. 频率超限（4011）
+  // 3. 上游判当前客户端异常（4011 = `ABNORMAL_ACCOUNT_LIMIT`）
+  //
+  // ⚠️⚠️ 2026-12-10 更正：**不是** frequency/soft-rate。判据是客户端身份
+  // （版本头 + 设备指纹），换号与短冷却都无效 —— 详见 `TraeErrorKind` 里
+  // `abnormal-account` 的长注释。
   if (body.includes('4011') || body.includes('"code":4011')) {
-    return 'soft-rate'
+    return 'abnormal-account'
   }
 
   // 4. Session 失效
@@ -144,8 +181,11 @@ const TRAE_STREAM_ERROR_KINDS: Readonly<Record<number, TraeErrorKind>> = {
   1005: 'hard-plan',
   /** `ide_credits` 日配额耗尽 ⇒ 24h。 */
   4008: 'quota-exceeded',
-  /** 频率超限 ⇒ 60s。 */
-  4011: 'soft-rate',
+  /**
+   * 上游判当前客户端异常（`ABNORMAL_ACCOUNT_LIMIT`）⇒ **不换号 + 长冷却**。
+   * ⚠️ 2026-12-10 更正（原为 `soft-rate`）：见 `TraeErrorKind` 的长注释。
+   */
+  4011: 'abnormal-account',
 }
 
 /**
@@ -208,15 +248,31 @@ export function classifyTraeStreamCode(code: number): TraeErrorKind | undefined 
  * （`streamErrorCode` 归 `CONTEXT_WINDOW_EXCEEDED` 以触发溢出压缩）。
  */
 export function isRotatableTraeStreamCode(code: number): boolean {
-  return TRAE_STREAM_ERROR_KINDS[code] !== undefined
+  const kind = TRAE_STREAM_ERROR_KINDS[code]
+  /**
+   * ⚠️ **必须复用 `shouldRotateTraeAccount`，不要在这里另写一张表**
+   * （2026-12-10）：旧实现是 `TRAE_STREAM_ERROR_KINDS[code] !== undefined`，
+   * 即「在表里 ⇒ 可换号」。而 `4011` 改成 `abnormal-account` 之后**仍在表里**
+   * （它需要被分类），若不改这里，流内 4011 仍会被包成可换号哨兵 ⇒ 继续
+   * 8 账号轮番撞同一个客户端身份。
+   */
+  if (kind === undefined) return false
+  return shouldRotateTraeAccount(kind)
 }
 
 /**
  * 该类别是否应当触发「换下一个账号」。
  *
- * 除 `none` 外的每一类都换号，对齐 Go 端 handler 的每个分支都以 `continue` 结尾。
+ * 除 `none` 外每一类都换号，对齐 Go 端 handler 的每个分支都以 `continue` 结尾。
+ *
+ * ⚠️⚠️ **`abnormal-account`（4011）是唯一例外**（2026-12-10）：
+ * 它的判据是**客户端身份**（版本头 / 设备指纹），与账号无关 ——
+ * 换账号之后同一个客户端身份仍然被判异常，只会让 8 个账号**轮番撞**同一个限制，
+ * 把临时限制刷成永久封禁（真机实测：8 个账号的标记全部已过期，请求却仍失败）。
+ * ⇒ 这一类**不换号**，直接如实抛出并长冷却。
  */
 export function shouldRotateTraeAccount(kind: TraeErrorKind): boolean {
+  if (kind === 'abnormal-account') return false
   return kind !== 'none'
 }
 
@@ -228,11 +284,30 @@ export function shouldRotateTraeAccount(kind: TraeErrorKind): boolean {
  * - `soft-rate`：短冷却
  * - `not-found`：短冷却
  * - `quota-exceeded`：配额超限（长冷却）
+ * - **`abnormal-account`（4011）**：长冷却 —— 必须记，否则**每一次用户请求都会
+ *   再撞一次上游**。记了之后该账号在冷却期内被选号排除，用户第 2 次重试就换到
+ *   另一个账号（只多打 1 次上游，而不是现在的「每 60 秒 × 换号预算」风暴）。
  *
  * `session-dead` 与 `server` / `client` 不记限流标记——它们不是限流。
  */
 export function recordsTraeRateLimit(kind: TraeErrorKind): boolean {
-  return kind === 'hard-plan' || kind === 'soft-rate' || kind === 'not-found' || kind === 'quota-exceeded'
+  return kind === 'hard-plan' || kind === 'soft-rate' || kind === 'not-found'
+    || kind === 'quota-exceeded' || kind === 'abnormal-account'
+}
+
+/**
+ * 4011（上游判当前客户端异常）的**用户可读解释**。
+ *
+ * ⚠️ 这条文案的目的很具体：让用户**不要**去重登账号、也不要去签到/充值
+ * —— 真因不在账号侧（同一账号在官方 Trae 客户端可正常使用）。
+ *
+ * @returns 追加在错误消息末尾的一段中文说明（含上游原文语义与本仓处置）
+ */
+export function traeAbnormalAccountHint(): string {
+  return '（上游把当前客户端判定为「异常账号」（4011 ABNORMAL_ACCOUNT_LIMIT），'
+    + '不是你的账号问题：同一账号在官方 Trae 客户端可正常使用。'
+    + '本渠道已进入长冷却并且**不再自动换号**，以免把临时限制刷成永久封禁。'
+    + '如需继续使用该渠道，请等冷却结束后重试，或先用其它供应商。）'
 }
 
 /**
