@@ -2022,6 +2022,54 @@ let r = y("local", this._rustAdapter.createAdapter("local")),   // 原生
 ⚠️ 另：`Modular/ai_agent-*.alaudalog` 是**私有压缩二进制**（魔数 `AalG`，含 `3.4.32`），
 **不是 zlib**，解不开；且被进程独占锁定，要用 `FileShare.ReadWrite` 才能复制。
 
+#### ⚠️⚠️ 代理抓包的**完整边界**（2026-12-11 实测，别再重试这些）
+
+| 手段 | 结果 |
+|---|---|
+| Reqable 系统代理 | ❌ 只有 CONNECT，TTNet 不认 |
+| `settings.json` 的 `http.proxy` / `http.proxyStrictSSL:false` | ❌ 日志 `proxy:` 恒 `undefined` |
+| `trae.advanced.proxyMode/proxyUrl`（AI 扩展读的那组）| ❌ 同上 |
+| `.trae-cn/argv.json` 加 `"proxy-server"` | ❌ argv.json 的键有过滤，未送达 |
+| **命令行 `--proxy-server=127.0.0.1:9000`** | ⚠️ **部分生效**：Chromium 层流量走代理（图片上传 PUT 被抓到），**TTNet 的 LLM 请求仍不走** |
+| `ahanet/prefs/local_prefs.json` 加 Chromium `proxy` 段 | ❌ 无效（字段能保住，但 TTNet 不读）|
+
+⚠️ aiserver 里有 `getProxy(){return this.agentConfig.proxy}`，且 `ensureTransportReady`
+**强制 `forceTTNet=true` + `setTTNetFallbackEnabled(false)`** —— 它自带的
+`getProxyAgent`（支持 http/https 代理）被弃用。**但聊天请求根本不走 aiserver**
+（在 cueMain 插桩只抓到补全类接口），所以改 aiserver 代理也抓不到聊天。
+
+⇒ **要抓 harness 的 LLM 请求只剩 Frida 级原生注入**（hook `sscronet.dll`）。
+
+#### ✅ 附带拿到的两样有用东西
+
+**① 真实 User-Agent**（我们一直发错）：
+
+```
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko)
+TraeCN/1.107.1 Chrome/142.0.7444.235 Electron/39.2.7 Safari/537.36
+```
+
+本仓发的是 `Trae/0.1.69`。⚠️ **实测换成真实 UA 后 `llm_utils_chat` 仍回 4001**
+⇒ UA 不是 4001 的原因（但这个 UA 本身值得记下来）。
+
+**② 图片上传的真实报文**（local 模式下抓到的 PUT）：
+
+```
+PUT https://tos-d-x-lf.bytedancevod.com/tos-cn-i-zaeny81f73/cn/{uid}/image/{ts}_{hash}_png_{W}x{H}
+Authorization: {accessKey}:version:v2:{JWT}      ← TOS v2 签名令牌
+Content-CRC32: {crc}
+Content-Type: image/png
+X-Storage-U: {old_uid}
+x-bridge-transport: aha
+User-Agent: {上面那个真实 UA}
+
+→ 200 {"payload":{"hash":"…","key":"cn/{uid}/image/…"}}
+```
+
+⚠️ 注意 bucket 是 `tos-cn-i-zaeny81f73`（与 remote 模式消息里引用的
+`tos-cn-i-aiagcest` **不同**）⇒ 两种模式的上传目标不一样。
+若将来做「云端任务执行器」，这条报文可直接用。
+
 ### 九、结论与处置
 
 - **4011 的真根因已修**（`5f4b14ea`）：设备头形状（15 位数字 / 64 hex）。这是本轮实打实的收获。
