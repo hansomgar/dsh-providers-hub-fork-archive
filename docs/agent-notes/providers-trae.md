@@ -2304,3 +2304,31 @@ agent 是减分项。**`llm_raw_chat` 用 native `messages` 数组，角色/tool
 **DSH provider 核心能力全面可行**（文本/系统提示/单轮+并行工具/多轮工具往返/思考强度/多模型/流式/用量/缓存）。
 **图片：llm_raw_chat 不支持输入**（TOS 上传跑通但 URI 不被处理，须 remote 会话——而那套无调用方 tools）；
 **max_tokens 按请求不可控**（限制）。**主体可实现，图片与输出上限是已知边界。**
+
+---
+
+## ✅✅✅ 十三、version-code 门控模型目录（2026-12-11，用户报障「模型列表全是旧的」根因）
+
+**现象**：插件模型列表跟官方桌面端对不上，缺 DeepSeek-V4.1-Flash / GLM-5.3 / MiniMax-M4 /
+Kimi-K3.1-Pro / MiMo-V2.6-Flash 等新模型。
+
+**根因（实测矩阵确认）**：上游按 `X-Ide-Version-Code` / `X-App-Version-Code` **门控目录下发**：
+
+| version-code | 目录模型数 | 新模型 |
+|---|---|---|
+| 20260212（4011 修复设的）| 111 | ❌ 缺 |
+| 20261209 / 20261211（当前官方 build）| **131** | ✅ 全有 |
+
+**4011 修复（5f4b14ea）把码从 20260917 误降到 20260212 ⇒ 目录被降级。**
+（与账号无关：8 个账号用旧码都缺新模型；与网关无关：trae-api-cn / api5-normal 都一样；
+与 mode_type/access_type 无关：矩阵全 111。唯一变量是 version-code。）
+
+**修法（cf4c66c0）**：`traeSOLOHeaders` 不再写死 20260212，改用 `product.ideVersionCode`；
+`product.ideVersionCode` 20260917 → **20261209**（官方 build 2026-12-09）。
+⚠️ **须随官方 build 更新**——码越旧模型越少。验证：构建后 lib 解析出 69 个含全部新模型。
+
+**残留**：glm-5.3-flash / DeepSeek-V4-Pro 的 `is_custom_model=true` 变体仍被过滤
+（各有 `-Official` / `flashx` 的 custom=false 变体兜底）；custom 模型是否可直调待深挖。
+
+**教训**：①「目录对不上」先查 version-code 门控，别先怀疑账号/网关；
+② 改身份头修 4011 时**顺带降级了 version-code**，引入目录回归——身份对齐与目录新鲜度是两件事，须分别验证。
