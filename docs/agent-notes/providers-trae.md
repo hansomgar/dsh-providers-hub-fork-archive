@@ -2283,18 +2283,18 @@ agent 是减分项。**`llm_raw_chat` 用 native `messages` 数组，角色/tool
 
 ### ③ 缺口 / 限制（如实登记）
 
-- **图片：llm_raw_chat 不支持图片输入（穷尽实测 definitive）**：
-  inline data URI（OpenAI 形）回 200 但图忽略（prompt_tokens≈92，图未计入）；renderer block `value:{mimeType,data}` 回 4001；
-  **TOS 上传已跑通**（魔数 `[134,174,198,27]` + `Content-Type:application/octet-stream` + CRC32(魔数+图) →
-  `get_resource_upload_url`(targets+biz_type:remote_resource) → PUT `https://{host}/{store_uri}` → `commit_resource_upload_result`，
-  PUT 200 + commit 200），但上传后的 `trae-res://remote_resource/{store_uri}` 在 llm_raw_chat 里**仍不被处理**
-  （image_url.url=URI 忽略 / value 块 4001 / attachment 4001 / `multimodal` function 4001）。
-  桌面 ai-modules-chat 的 8 处 `image_url` 全是**图片生成工具**（text_to_image/video），无聊天图片输入块。
-  ⇒ **图片输入只能走 remote 会话**（query 里的 attachment，但那套**无调用方 tools**）。
-  ⇒ 对 DSH：纯文本+工具用 llm_raw_chat；识图需 remote 会话或另接多模态渠道（trade-off）。
-  ⚠️ **待深挖（用户实证）**：用户实际使用 Trae IDE 时**图片是支持的** ⇒ 桌面发图必走了本轮未找到的端点/机制
-  （可能 IDE 聊天发图时切到 remote/agent 模式，或另有未公开的多模态 raw 变体）。**本轮「llm_raw_chat 不支持图片」
-  仅指 chat_v3 + messages.content 这条路；不代表 Trae IDE 整体不支持图片。后续需抓桌面发图的实际路由再定。**
+- **图片：✅ 已通（2026-12-11 下午实测，推翻上午「不支持」的错误结论）**：
+  上午误判「llm_raw_chat 不支持图片」，真因是**用错了模型和块格式**，不是端点不支持。
+  **正确组合 = 多模态模型 + OpenAI `image_url` data URI**（`{type:"image_url",image_url:{url:"data:image/png;base64,…"}}`）。
+  - 实测可用多模态模型：`deepseek-v4.1-flash`、`glm-5.3-flashx`、`minimax-m4`、`kimi-k3`（均准确识图，
+    测试图「TEST 123 蓝字 + 红底 + 白框 + 绿圆」全部读对，prompt_tokens≈245 图被计入）。
+  - 失败原因辨析：**非多模态模型**（如老 `DeepSeek-V4-Flash`）图被忽略；**renderer block**
+    `{type:image_url,value:{mimeType,data}}` 回 4001；`glm-5.3` 回 3003（服务不可用，另回事）。
+  - **端到端无需改代码**：adapter 的 `userContentParts` 本就产出 OpenAI `image_url` data URI，
+    `transformRawChatMessage` 对数组 content 透传，`inputModalitiesFor` 按远端 `multimodal` 标志门禁。
+    用构建后 lib 全链路验证通过（transformToRawChatBody + traeRawChatHeaders → llm_raw_chat 识图正确）。
+  - ⚠️ 只有 `multimodal=true` 的模型能识图（`inputModalitiesFor` 据此声明 `image` 准入）。
+  （上午的 TOS 上传流程 `get_resource_upload_url`/魔数/PUT/commit 是 remote 会话用的，raw-v2 内联即可，不需要。）
 - **`max_tokens` 请求值被忽略，输出按模型声明上限 cap（2026-12-11 三层实测）**：
   - **请求能发多大**：≥200000 都接受（HTTP 200，**不像旧 SOLO 发 131072 就 4xx**）；
   - **请求值生效吗**：❌ 忽略（发 30 仍输出 6802；发 100000 也只到模型上限）；
@@ -2309,9 +2309,9 @@ agent 是减分项。**`llm_raw_chat` 用 native `messages` 数组，角色/tool
 
 ### ④ 结论
 
-**DSH provider 核心能力全面可行**（文本/系统提示/单轮+并行工具/多轮工具往返/思考强度/多模型/流式/用量/缓存）。
-**图片：llm_raw_chat 不支持输入**（TOS 上传跑通但 URI 不被处理，须 remote 会话——而那套无调用方 tools）；
-**max_tokens 按请求不可控**（限制）。**主体可实现，图片与输出上限是已知边界。**
+**DSH provider 核心能力全面可行**（文本/系统提示/单轮+并行工具/多轮工具往返/思考强度/多模型/流式/用量/缓存/**图片（多模态模型）**）。
+**max_tokens 按请求不可控**（限制，输出按模型声明上限）。
+**主体全部实现，max_tokens 是已知边界；图片已通（多模态模型 + OpenAI image_url）。**
 
 ---
 
