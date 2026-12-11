@@ -34,7 +34,7 @@
  *   大小写不敏感匹配等逻辑。
  */
 
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { arch, platform } from 'node:os'
 import type { TokenUsage } from '@deepseek-ai/dsh-llm'
 import { readCacheTokenCount } from './cache-token-count.js'
@@ -43,8 +43,28 @@ import { TRAE_CHANNELS, type TraeProduct } from './trae-product.js'
 
 // ── 端点路径 ──
 
-/** 对话端点（SOLO 自定义 SSE）。 */
+/** 对话端点（SOLO 自定义 SSE）。⚠️ 2026-12-10 起上游整体拒绝（4011/4001），已弃用，见 TRAE_RAW_CHAT_PATH。 */
 export const TRAE_CHAT_PATH = '/api/agent/v3/llm_utils_chat'
+/**
+ * 对话端点（**IDE raw-v2**，2026-12-11 起本插件推理腿改用此端点）。
+ *
+ * ## 为什么换端点（agent-notes providers-trae §十一/十二）
+ * `llm_utils_chat` 自 2026-12-10 起被上游**整体拒绝**（流内 4011/4001，与账号额度无关，
+ * 社区 Coding2API #205 / traework2api-panel #34 同证）。`llm_raw_chat` 是 TraeCode IDE
+ * 的模型级端点：**无状态全量 messages + 调用方 tools + 思考强度**，真机验证可用。
+ *
+ * ## 与 SOLO 端点的请求差异
+ * - 模型字段：`config_name` + `model_name`（多数带 `__dev`）+ `config_source`（逐模型不同）
+ * - 会话标识：`conversation_id` / `session_id`（每次请求新生成 uuid）
+ * - messages：native 形状，assistant `tool_calls` 用 **`function`**（不是 SOLO 的 `function_call`）
+ * - 通道走 **header** `X-App-Function` / `X-Ide-Function`（不是 body 的 `function` 字段）
+ * - `tools.parameters` 仍须序列化字符串；`max_tokens` **不是** body 字段（按请求限输出不可控）
+ * - 响应 SSE 与 SOLO **同形**（output/response/reasoning_content/tool_calls/token_usage/done），
+ *   `consumeSse` 无需改（`normalizeTraeToolCalls` 已把 `function_call→function`）。
+ */
+export const TRAE_RAW_CHAT_PATH = '/api/ide/v2/llm_raw_chat'
+/** llm_raw_chat 的 v1 回退端点（v2 被网关拒时尝试）。 */
+export const TRAE_RAW_CHAT_FALLBACK_PATH = '/api/ide/v1/llm_raw_chat'
 /** 模型列表（单通道）。 */
 export const TRAE_MODELS_PATH = '/api/ide/v1/get_detail_param'
 /**
@@ -292,6 +312,44 @@ export function traeSOLOHeaders(
   if (device.brand.length > 0) {
     headers['X-Device-Brand'] = encodeURIComponent(device.brand)
   }
+  return headers
+}
+
+/**
+ * llm_raw_chat（IDE raw-v2）请求头：在 {@link traeSOLOHeaders} 基础上覆盖 IDE 专属头。
+ *
+ * 真机验证可用（2026-12-11，agent-notes §十二）。与 SOLO 头的差异：
+ * - `X-Ide-Version` / `X-App-Version` = `3.4.4`（IDE 版本，非 SOLO 的 0.1.69）
+ * - `X-Plugin-Channel` = `desktop`（非 icube-ai）
+ * - `X-App-Function` / `X-Ide-Function` = 通道（raw_chat_function，决定上游产品链）
+ * - `X-Ide-Version-Type` = `stable`、`X-Custom-Trace-Id` / `X-Flow-Traceparent` 追踪头
+ * - **删 `X-Uid`**（IDE 路径不发）
+ *
+ * 设备头（X-Device-Id 15 位数字 / X-Machine-Id 64 hex）沿用 SOLO 的官方形状（4011 修复）。
+ *
+ * @param channel 该模型的通道（`channelFor(model)`），作为 X-App-Function/X-Ide-Function。
+ */
+export function traeRawChatHeaders(
+  credential: TraeCredential,
+  product: TraeProduct,
+  channel: string,
+  machineIdGeneration = 0,
+): Record<string, string> {
+  const headers = traeSOLOHeaders(credential, product, true, machineIdGeneration)
+  const fn = channel.length > 0 ? channel : 'chat_v3'
+  const traceId = randomBytes(16).toString('hex')
+  headers['X-Ide-Version'] = '3.4.4'
+  headers['X-App-Version'] = '3.4.4'
+  headers['X-Ide-Version-Type'] = 'stable'
+  headers['X-Plugin-Channel'] = 'desktop'
+  headers['X-App-Function'] = fn
+  headers['X-Ide-Function'] = fn
+  headers['X-Request-Id'] = randomUUID()
+  headers['X-Custom-Trace-Id'] = traceId
+  headers['X-Flow-Traceparent'] = `04-${traceId}-${randomBytes(8).toString('hex')}-01`
+  headers['Request-Traffic-Type'] = 'prod'
+  headers.Accept = 'text/event-stream'
+  delete headers['X-Uid']
   return headers
 }
 
@@ -785,6 +843,18 @@ export interface TraeRemoteModel {
    * 若这里为空，发送时回退到 `product.function`（默认通道）。
    */
   function?: string
+  /**
+   * `config_source` —— llm_raw_chat 请求体必填，**逐模型不同**（DeepSeek 系=1，
+   * `glm-5.3-flash`=3）。硬编码 1 会让 source≠1 的模型回流内 4001（真机实测）。
+   * 缺省回退 1。
+   */
+  configSource?: number
+  /**
+   * `model_detail_list[].model_name` —— llm_raw_chat 的 `model_name` 字段，
+   * 多数带 `__dev` 后缀（如 `DeepSeek-V4-Flash__dev`），与 `config_name`（=id）**不同**。
+   * 优先取 `__dev` 那条明细；缺失时回退 `id + '__dev'`。
+   */
+  rawModelName?: string
   /** `is_invisible_to_user` —— 上游标记的内部/隐藏条目（子代理、标题生成等）。 */
   isHidden?: boolean
   /** `config_switch` —— 上游是否启用该条目；`false` 表示已停用。 */
@@ -1053,6 +1123,26 @@ function readDetailMaxTokens(
   if (chosen === undefined) return undefined
   const value = readNumberField(chosen, 'max_tokens') ?? readNumberField(chosen, 'MaxTokens')
   return value !== undefined && value > 0 ? Math.trunc(value) : undefined
+}
+
+/**
+ * 读取 `model_detail_list[].model_name`（llm_raw_chat 的 `model_name` 字段）。
+ *
+ * 与 {@link readDetailMaxTokens} 同源同择优：优先 `__dev` 那条明细，否则第一条。
+ * 该值多数带 `__dev` 后缀（`DeepSeek-V4-Flash__dev`），与 `config_name`（=id）不同；
+ * llm_raw_chat 必须把它放进 `model_name`，否则上游 4001/4023。
+ */
+function readRawModelName(entry: Record<string, unknown>): string | undefined {
+  const raw = entry.model_detail_list ?? entry.ModelDetailList
+  if (!Array.isArray(raw) || raw.length === 0) return undefined
+  const details = raw.filter(
+    (item): item is Record<string, unknown> => typeof item === 'object' && item !== null,
+  )
+  const preferred = details.find((item) => readStringField(item, 'model_name').endsWith('__dev'))
+  const chosen = preferred ?? details[0]
+  if (chosen === undefined) return undefined
+  const name = readStringField(chosen, 'model_name') || readStringField(chosen, 'ModelName')
+  return name.length > 0 ? name : undefined
 }
 
 /**
@@ -1458,6 +1548,10 @@ function parseTraeConfigEntry(
       ?? readBooleanField(displayRecord, 'MaxMode')
   const maxContextWindow = readMaxContextWindowField(entry)
   const maxModeOutputTokens = readDetailMaxTokens(entry, '__max')
+  // llm_raw_chat 请求体所需：config_source（逐模型不同）+ model_name（__dev 明细）。
+  const configSourceRaw = readNumberField(entry, 'config_source') ?? readNumberField(entry, 'ConfigSource')
+  const configSource = configSourceRaw !== undefined ? Math.trunc(configSourceRaw) : undefined
+  const rawModelName = readRawModelName(entry)
   // 图片能力（逐模型，见 `TraeRemoteModel.multimodal` 的说明）。
   // `multimodal` 与 `tool_response_multimodal` 是**两个独立字段**，不可合并。
   const multimodal = displayRecord === undefined
@@ -1490,6 +1584,8 @@ function parseTraeConfigEntry(
     ...toolResponseMultimodal === undefined ? {} : { toolResponseMultimodal },
     ...maxContextWindow === undefined ? {} : { maxContextWindow },
     ...maxModeOutputTokens === undefined ? {} : { maxModeOutputTokens },
+    ...configSource === undefined ? {} : { configSource },
+    ...rawModelName === undefined ? {} : { rawModelName },
     ...contextWindow === undefined ? {} : { contextWindow },
     ...maxOutputTokens === undefined ? {} : { maxOutputTokens },
     ...creditsRate === undefined ? {} : { creditsRate },
@@ -1953,6 +2049,116 @@ export function transformToSOLOBody(
   normalizeTools(body)
 
   return body
+}
+
+/**
+ * OpenAI → **llm_raw_chat（IDE raw-v2）** 请求体（2026-12-11 推理腿改用）。
+ *
+ * 与 {@link transformToSOLOBody} 的关键差异（真机验证，agent-notes §十二）：
+ * - 模型字段拆成 `config_name` + `model_name`（带 `__dev`）+ `config_source`（逐模型）
+ * - 新增 `conversation_id` / `session_id`（每次请求新 uuid）
+ * - messages 用 native 形状，assistant `tool_calls` 保留 **`function`**（不是 SOLO 的 `function_call`）
+ * - **不写 body `function` 字段**（通道走 header X-App-Function）
+ * - `max_tokens` **不是** body 字段（上游不认，按请求限输出不可控）—— 刻意剔除
+ * - `tools.parameters` 序列化、`tool_choice` 归一化复用 SOLO 同一套
+ *
+ * @param meta 模型目录解析出的 config_name / model_name / config_source
+ * @param reasoningEffort 思考强度档位（wire 值，如 high/extra_high），缺省不发
+ */
+export function transformToRawChatBody(
+  openaiBody: Record<string, unknown>,
+  meta: { configName: string; rawModelName?: string; configSource?: number },
+  reasoningEffort?: string,
+): Record<string, unknown> {
+  const sessionId = randomUUID()
+  const body: Record<string, unknown> = {
+    config_name: meta.configName,
+    model_name: meta.rawModelName !== undefined && meta.rawModelName.length > 0
+      ? meta.rawModelName
+      : `${meta.configName}__dev`,
+    conversation_id: sessionId,
+    session_id: sessionId,
+    stream: true,
+    config_source: meta.configSource ?? 1,
+  }
+
+  // ── messages 转换（native 形状，保留 function）──
+  const msgs = openaiBody.messages
+  if (Array.isArray(msgs)) {
+    body.messages = msgs.map((msg) => transformRawChatMessage(msg as Record<string, unknown>))
+  }
+
+  // ── tools / tool_choice（复用 SOLO 归一化）──
+  if (Array.isArray(openaiBody.tools)) body.tools = openaiBody.tools
+  if (openaiBody.tool_choice !== undefined) body.tool_choice = openaiBody.tool_choice
+  normalizeToolChoice(body)
+  normalizeTools(body)
+
+  // ── OpenAI 通用字段透传 ──
+  // ⚠️ llm_raw_chat 的 body schema 不含 max_tokens（实测设 30 仍输出 6802，上游忽略），
+  // 但透传**无害**（实测 200），且保留 DSH 侧的钳制/抬预算语义与既有测试口径。
+  // temperature / stop 同理透传（上游不认则忽略）。
+  if (openaiBody.max_tokens !== undefined) body.max_tokens = openaiBody.max_tokens
+  if (openaiBody.temperature !== undefined) body.temperature = openaiBody.temperature
+  if (openaiBody.stop !== undefined) body.stop = openaiBody.stop
+
+  // ── Max 模式字段透传（真机验证 llm_raw_chat 接受，2026-12-11）──
+  // traeMaxModeFields 注入的成套字段原样搬过去，保留 1M 上下文语义与既有测试口径。
+  for (const key of ['model_auto_selection', 'model_selection_strategy', 'mode_type', 'context_window_size', 'prompt_max_tokens']) {
+    if (openaiBody[key] !== undefined) body[key] = openaiBody[key]
+  }
+
+  // ── 思考强度 ──
+  if (reasoningEffort !== undefined && reasoningEffort.length > 0) {
+    body.reasoning_effort_level = reasoningEffort
+  }
+
+  return body
+}
+
+/**
+ * llm_raw_chat 单条消息转换：content 字符串→块；assistant tool_calls **保留 function**
+ * （与 SOLO 的 function→function_call 相反）；arguments 强制字符串；空名字调用剔除。
+ */
+function transformRawChatMessage(msg: Record<string, unknown>): Record<string, unknown> {
+  const result: Record<string, unknown> = { ...msg }
+
+  if (result.role === 'assistant') {
+    const tcs = result.tool_calls
+    if (Array.isArray(tcs)) {
+      const kept: unknown[] = []
+      for (const tc of tcs) {
+        if (typeof tc !== 'object' || tc === null) continue
+        const t = tc as Record<string, unknown>
+        // llm_raw_chat 用 function（OpenAI 形）；兼容上游误带 function_call 的情形
+        const fnRaw = (typeof t.function === 'object' && t.function !== null)
+          ? t.function as Record<string, unknown>
+          : (typeof t.function_call === 'object' && t.function_call !== null)
+            ? t.function_call as Record<string, unknown>
+            : undefined
+        if (fnRaw === undefined || typeof fnRaw.name !== 'string' || fnRaw.name.trim().length === 0) continue
+        const args = fnRaw.arguments
+        kept.push({
+          id: typeof t.id === 'string' ? t.id : `call_${kept.length}`,
+          type: 'function',
+          function: {
+            name: fnRaw.name,
+            arguments: typeof args === 'string' ? args : JSON.stringify(args ?? {}),
+          },
+        })
+      }
+      if (kept.length > 0) result.tool_calls = kept
+      else delete result.tool_calls
+    }
+  }
+
+  const content = result.content
+  if (typeof content === 'string') {
+    result.content = content.length > 0 ? [{ type: 'text', text: content }] : []
+  }
+  // 数组 content 透传（多模态块）；null/undefined 保留（纯 tool_calls assistant）
+
+  return result
 }
 
 /**

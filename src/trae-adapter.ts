@@ -36,9 +36,12 @@ import {
   isTraeModelCallable,
   traeMaxModeFields,
   traeSOLOHeaders,
+  traeRawChatHeaders,
   traeCredentialExpiresAtMs,
   traeUsageFromTokenUsage,
   transformToSOLOBody,
+  transformToRawChatBody,
+  TRAE_RAW_CHAT_PATH,
   type TraeCredential,
   type TraeReasoningConfig,
   type TraeRemoteModel,
@@ -1569,10 +1572,21 @@ export class TraeAdapter extends LlmAdapter {
     // 都在下方 `TRAE 历史闸门（已删除）` 那段注释里；改动前务必先读它。
     // 序列化之后不再对 `openaiBody.messages` 做任何长度相关的删改。
 
-    // 一次性完成 OpenAI → SOLO 转换（含 messages 规范化、tools 序列化、
-    // tool_choice 归一化、config_name 注入），并**按模型路由通道** ——
-    // 同一模型只在列出它的通道里可调用（发错通道会得到流内 4001）。
-    const bodyObj = transformToSOLOBody(openaiBody, undefined, this.channelFor(options.model))
+    // 一次性完成 OpenAI → **llm_raw_chat（IDE raw-v2）** 转换（2026-12-11 起）。
+    // 模型字段从目录解析：config_name(=id) + model_name(__dev) + config_source（逐模型）。
+    // 通道仍按模型路由（channelFor），走 header X-App-Function（不是 body function）。
+    // ⚠️ llm_raw_chat 不认 body `max_tokens`/SOLO Max 字段，transformToRawChatBody 刻意不搬。
+    const rawMeta = this.remoteMeta.get(options.model)
+    const rawEffort = typeof openaiBody.reasoning_effort === 'string' ? openaiBody.reasoning_effort : undefined
+    const bodyObj = transformToRawChatBody(
+      openaiBody,
+      {
+        configName: rawMeta?.id ?? options.model,
+        rawModelName: rawMeta?.rawModelName,
+        configSource: rawMeta?.configSource,
+      },
+      rawEffort,
+    )
 
     const body = JSON.stringify(bodyObj)
 
@@ -1840,11 +1854,11 @@ export class TraeAdapter extends LlmAdapter {
   ): Promise<Response> {
     this.sendCount += 1
     const headers = new Headers(
-      traeSOLOHeaders(credential, this.product, true, this.machineIdGeneration()),
+      traeRawChatHeaders(credential, this.product, this.channelFor(options.model), this.machineIdGeneration()),
     )
     try {
       markLedgerDispatch()
-      return await this.fetchImpl(`${this.product.agentHost}/api/agent/v3/llm_utils_chat`, {
+      return await this.fetchImpl(`${this.product.agentHost}${TRAE_RAW_CHAT_PATH}`, {
         method: 'POST',
         headers,
         body,

@@ -483,16 +483,22 @@ describe('TRAE 适配器 · 通道路由', () => {
     const call = fetcher.mock.calls.at(-1) as [string, { body: string }]
     return JSON.parse(call[1].body) as Record<string, unknown>
   }
+  /** 取最近一次 chat 请求头（llm_raw_chat 通道走 header X-App-Function，不再是 body.function）。 */
+  function lastHeader(fetcher: { mock: { calls: unknown[] } }, name: string): string | null {
+    const call = fetcher.mock.calls.at(-1) as [string, { headers: Headers }]
+    return call[1].headers.get(name)
+  }
 
-  it('按模型所属通道发送 function', async () => {
+  it('按模型所属通道发送 function（走 header X-App-Function）', async () => {
     const { adapter, fetcher } = makeAdapter({
       remoteModels: [{ id: 'glm-5.1', name: 'GLM-5.1', function: 'solo_agent_remote' }],
       responses: [sseResponse(soloSse(['done', { finish_reason: 'stop' }]))],
     })
     await collect(adapter, { ...BASIC_OPTIONS, model: 'glm-5.1' } as GenerateOptions)
-    const body = lastBody(fetcher as never)
-    expect(body.function).toBe('solo_agent_remote')
-    expect(body.config_name).toBe('glm-5.1')
+    expect(lastHeader(fetcher as never, 'X-App-Function')).toBe('solo_agent_remote')
+    expect(lastHeader(fetcher as never, 'X-Ide-Function')).toBe('solo_agent_remote')
+    expect(lastBody(fetcher as never).config_name).toBe('glm-5.1')
+    expect(lastBody(fetcher as never).function).toBeUndefined()
   })
 
   it('work 通道的模型仍发 solo_work_lite（既有行为不变）', async () => {
@@ -501,7 +507,7 @@ describe('TRAE 适配器 · 通道路由', () => {
       responses: [sseResponse(soloSse(['done', { finish_reason: 'stop' }]))],
     })
     await collect(adapter, { ...BASIC_OPTIONS, model: 'glm-5-turbo' } as GenerateOptions)
-    expect(lastBody(fetcher as never).function).toBe('solo_work_lite')
+    expect(lastHeader(fetcher as never, 'X-App-Function')).toBe('solo_work_lite')
   })
 
   it('查不到所属通道时回退产品默认通道', async () => {
@@ -510,7 +516,7 @@ describe('TRAE 适配器 · 通道路由', () => {
       responses: [sseResponse(soloSse(['done', { finish_reason: 'stop' }]))],
     })
     await collect(adapter, { ...BASIC_OPTIONS, model: 'unknown-chan' } as GenerateOptions)
-    expect(lastBody(fetcher as never).function).toBe(TRAE.function)
+    expect(lastHeader(fetcher as never, 'X-App-Function')).toBe(TRAE.function)
   })
 })
 
@@ -713,14 +719,14 @@ describe('TRAE 适配器 · resolveModel', () => {
 })
 
 describe('TRAE 适配器 · stream 请求构造', () => {
-  it('打到 SOLO chat 端点，且请求头用 Cloud-IDE-JWT', async () => {
+  it('打到 IDE raw-v2 chat 端点，且请求头用 Cloud-IDE-JWT', async () => {
     const { adapter, fetcher } = makeAdapter({
       responses: [sseResponse(soloSse(['done', { finish_reason: 'stop' }]))],
     })
     await collect(adapter, BASIC_OPTIONS)
 
     const [url, init] = fetcher.mock.calls[0] as [string, { headers: Headers; method: string }]
-    expect(url).toBe(`${TRAE.agentHost}/api/agent/v3/llm_utils_chat`)
+    expect(url).toBe(`${TRAE.agentHost}/api/ide/v2/llm_raw_chat`)
     expect(init.method).toBe('POST')
     expect(init.headers.get('Authorization')).toBe('Cloud-IDE-JWT AT')
     expect(init.headers.get('X-Cloudide-Token')).toBe('AT')
@@ -735,7 +741,7 @@ describe('TRAE 适配器 · stream 请求构造', () => {
     expect(init.headers.get('X-Device-Id')).toMatch(/^\d{15}$/)
   })
 
-  it('请求体经过 OpenAI 到 SOLO 转换（stream 强制 true、注入 function/config_name）', async () => {
+  it('请求体经过 OpenAI 到 llm_raw_chat 转换（stream 强制 true、注入 config_name/model_name/config_source）', async () => {
     const { adapter, fetcher } = makeAdapter({
       responses: [sseResponse(soloSse(['done', { finish_reason: 'stop' }]))],
     })
@@ -743,9 +749,15 @@ describe('TRAE 适配器 · stream 请求构造', () => {
 
     const body = JSON.parse((fetcher.mock.calls[0] as [string, { body: string }])[1].body)
     expect(body.stream).toBe(true)
-    expect(body.function).toBe('solo_work_lite')
     expect(body.config_name).toBe('glm-5.2')
-    expect(body.model).toBe('glm-5.2')
+    // llm_raw_chat：model_name 独立字段（缺 rawModelName 时回退 config_name + __dev）
+    expect(body.model_name).toBe('glm-5.2__dev')
+    expect(body.config_source).toBe(1)
+    expect(typeof body.conversation_id).toBe('string')
+    expect(typeof body.session_id).toBe('string')
+    // 通道走 header，body 不再有 function / model 字段
+    expect(body.function).toBeUndefined()
+    expect(body.model).toBeUndefined()
     // messages 的 content 必须转成数组形态。
     expect(body.messages[0].content).toEqual([{ type: 'text', text: '你好' }])
   })
@@ -791,14 +803,14 @@ describe('TRAE 适配器 · stream 请求构造', () => {
 
   // ── 推理强度下发 ──
 
-  it('reasoningEffort 透传为上游的 reasoning_effort', async () => {
+  it('reasoningEffort 透传为上游的 reasoning_effort_level', async () => {
     const { adapter, fetcher } = makeAdapter({
       responses: [sseResponse(soloSse(['done', { finish_reason: 'stop' }]))],
     })
     await collect(adapter, { ...BASIC_OPTIONS, reasoningEffort: 'extra_high' } as GenerateOptions)
 
     const body = JSON.parse((fetcher.mock.calls[0] as [string, { body: string }])[1].body)
-    expect(body.reasoning_effort).toBe('extra_high')
+    expect(body.reasoning_effort_level).toBe('extra_high')
   })
 
   it('未指定 reasoningEffort 时不发该字段（不编造默认档）', async () => {
@@ -808,6 +820,7 @@ describe('TRAE 适配器 · stream 请求构造', () => {
     await collect(adapter, BASIC_OPTIONS)
 
     const body = JSON.parse((fetcher.mock.calls[0] as [string, { body: string }])[1].body)
+    expect(body.reasoning_effort_level).toBeUndefined()
     expect(body.reasoning_effort).toBeUndefined()
   })
 
@@ -1886,7 +1899,7 @@ describe('TRAE 适配器 · 消息序列化（真实缺陷回归）', () => {
     return JSON.parse((fetcher.mock.calls[call] as [string, { body: string }])[1].body)
   }
 
-  it('assistant 的 tool-call 块转为 tool_calls（且 function→function_call）', async () => {
+  it('assistant 的 tool-call 块转为 tool_calls（llm_raw_chat 保留 function 形）', async () => {
     const { adapter, fetcher } = makeAdapter({
       responses: [sseResponse(soloSse(['done', { finish_reason: 'stop' }]))],
     })
@@ -1910,10 +1923,11 @@ describe('TRAE 适配器 · 消息序列化（真实缺陷回归）', () => {
 
     const body = sentBody(fetcher)
     const assistant = body.messages.find((m: any) => m.role === 'assistant')
-    // DSH 的 tool-call 块必须变成 OpenAI tool_calls，且已被 SOLO 转换。
+    // DSH 的 tool-call 块必须变成 OpenAI tool_calls；llm_raw_chat 保留 function 形（非 SOLO 的 function_call）。
     expect(assistant.tool_calls).toHaveLength(1)
-    expect(assistant.tool_calls[0].function_call.name).toBe('read')
-    expect(assistant.tool_calls[0].function_call.arguments).toBe('{"path":"README.md"}')
+    expect(assistant.tool_calls[0].function.name).toBe('read')
+    expect(assistant.tool_calls[0].function.arguments).toBe('{"path":"README.md"}')
+    expect(assistant.tool_calls[0].function_call).toBeUndefined()
     // 旧的错误形态（原生块直接把 type 透传）绝不能出现。
     expect(JSON.stringify(assistant)).not.toContain('"type":"tool-call"')
     // reasoning 块不应作为正文混进 content。
