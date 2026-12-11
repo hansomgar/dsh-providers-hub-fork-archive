@@ -48,7 +48,7 @@
 
 import * as React from 'react';
 
-import { modelHoverText, contextLine } from './model-info-format.js';
+import { modelHoverText } from './model-info-format.js';
 
 import { selectPromotionAt } from '../../src/model-promotions.js';
 import {
@@ -171,6 +171,46 @@ async function loadContexts(rpcCall, providerId) {
 export function resetModelLabelContexts() {
   contextsByProvider.clear();
   contextsInflight.clear();
+}
+
+/**
+ * 把**唯一**的悬停文案写回「宿主行元素」的 title，返回恢复函数。
+ *
+ * ## 为什么必须写回宿主行，而不是在我们自己的 span 上加 title
+ *
+ * 宿主的候选行/触发器**自己就带 title**（只有模型名）。若我们再在内部 span 上加
+ * title，就形成**嵌套双 tooltip**：鼠标在名字边缘命中宿主行（只有名字）、在名字
+ * 中间命中我们的 span（名字+上下文）—— 用户报障「两个 tooltip」。
+ * ⇒ 正确做法是**覆盖宿主行的 title** 为组合文案，并**不在**内部任何节点加 title，
+ * 全行只有一个 tooltip。
+ *
+ * 目标元素：自根节点向上，第一个**带 title** 的祖先（宿主行）；若都没有 title，
+ * 则第一个行级元素（button/li/role=option/menuitem）；再没有就落到根节点自身。
+ *
+ * @param {object|null} rootNode 我们渲染的根 DOM 节点
+ * @param {string} title 组合文案
+ * @returns {() => void} 卸载/变更时恢复原 title
+ */
+export function setSingleRowTitle(rootNode, title) {
+  if (rootNode === null || typeof rootNode !== 'object') return () => {};
+  let el = rootNode.parentElement;
+  let target = null;
+  while (el !== null && typeof el === 'object') {
+    if (typeof el.hasAttribute === 'function' && el.hasAttribute('title')) { target = el; break; }
+    if (typeof el.matches === 'function' && el.matches('button, li, [role="option"], [role="menuitem"]')) { target = el; break; }
+    el = el.parentElement;
+  }
+  if (target === null) target = rootNode;
+  const prev = typeof target.getAttribute === 'function' ? target.getAttribute('title') : null;
+  if (typeof target.setAttribute === 'function') target.setAttribute('title', title);
+  return () => {
+    if (typeof target.setAttribute !== 'function') return;
+    if (prev === null) {
+      if (typeof target.removeAttribute === 'function') target.removeAttribute('title');
+    } else {
+      target.setAttribute('title', prev);
+    }
+  };
 }
 
 /** 某一行此刻能拿到的窗口值（宿主字段优先，其次兜底缓存）。 */
@@ -355,8 +395,6 @@ export function ModelLabel(props) {
     id: modelId,
     contextWindow: contextWindowOf(model, providerId),
   });
-  /** 徽标 chip 悬停也要带上下文（否则带徽标的行悬停只有促销文案）。 */
-  const ctxLine = contextLine(contextWindowOf(model, providerId));
 
   // 腿 1：本插件有候选 ⇒ 按此刻挑一枚，画 chip + 长悬停。
   const rows = candidatesSnapshot !== null && typeof candidatesSnapshot === 'object'
@@ -375,9 +413,29 @@ export function ModelLabel(props) {
   const weOwnThisRow = list.length > 0;
   const selected = selectPromotionAt(list.map((row) => row.promotion), Date.now());
 
+  // 宿主 badge 提前算（供统一 rowTitle；只有外来渠道才画）。
+  const badge = weOwnThisRow || model === null || typeof model !== 'object' ? undefined : model.badge;
+  const hostText = badge === null || typeof badge !== 'object'
+    ? undefined
+    : resolveHostBadgeText(badge.text);
+
+  const promoHover = selected !== undefined
+    ? promotionTooltip(selected, language)
+    : (weOwnThisRow ? undefined : hostText);
+  /**
+   * ★★★ **单一悬停文案**：名字 + 上下文（+ 促销长句）。
+   * 经 `setSingleRowTitle` 写回**宿主行**的 title；内部节点一律不加 title，
+   * 避免「边缘一个 tooltip、中间另一个 tooltip」的嵌套双提示。
+   */
+  const rowTitle = promoHover !== undefined && promoHover.length > 0
+    ? `${nameTitle}\n${promoHover}`
+    : nameTitle;
+
+  const rootRef = React.useRef(null);
+  React.useEffect(() => setSingleRowTitle(rootRef.current, rowTitle), [rowTitle]);
+
   if (selected !== undefined) {
     const label = promotionBadgeLabel(selected, language);
-    const tooltip = promotionTooltip(selected, language);
     /**
      * ★★★ **与模型弹窗共用同一套语义 tone**（2026-12-07 用户要求「两者颜色一致」）。
      *
@@ -405,30 +463,20 @@ export function ModelLabel(props) {
      *    让 CSS 回落到 `data-tone` 那组（灰），不给一个假的分类。
      */
     const accent = promotionAccent(selected);
-    return React.createElement('span', { className: 'dim-jh-modelLabel' }, ...orderBadgeParts(props.placement,
-      React.createElement('span', { className: 'dim-jh-modelLabelName', title: nameTitle }, String(model.name ?? '')),
+    return React.createElement('span', { className: 'dim-jh-modelLabel', ref: rootRef, 'data-row-title': rowTitle }, ...orderBadgeParts(props.placement,
+      React.createElement('span', { className: 'dim-jh-modelLabelName' }, String(model.name ?? '')),
       React.createElement('span', {
         className: 'dim-jh-modelPromoChip',
         'data-tone': hostBadgeToneOf(promotionTone(selected)),
         ...(accent === undefined ? {} : { 'data-accent': accent }),
-        ...(tooltip.length > 0 ? { title: `${tooltip}\n${ctxLine}` } : { title: ctxLine }),
       }, label)));
   }
 
-  // 腿 2：**只有外来渠道**才画宿主目录里的那枚 badge（见上：自家渠道回落
-  // 到缓存徽标会重新制造「活动过期而徽标还在」）。
-  const badge = weOwnThisRow || model === null || typeof model !== 'object' ? undefined : model.badge;
-  const hostText = badge === null || typeof badge !== 'object'
-    ? undefined
-    : resolveHostBadgeText(badge.text);
+  // 腿 2：宿主 badge（外来渠道）。单一 title 写回宿主行，内部不嵌套。
   if (hostText === undefined) {
-    /**
-     * 没有徽标的普通行（绝大多数）：宿主回落路径。
-     * ⚠️ 这里**也必须**给名字挂 title —— 否则只有带徽标的行能悬停，
-     * 用户看到的正是「有的模型有提示、有的没有」的分裂。
-     */
-    return React.createElement('span', { title: nameTitle },
-      React.createElement('span', { className: 'dim-jh-modelLabelName', title: nameTitle }, String(model.name ?? '')));
+    // 没有徽标的普通行（绝大多数）：同样只靠宿主行的单一 title。
+    return React.createElement('span', { ref: rootRef, 'data-row-title': rowTitle },
+      React.createElement('span', { className: 'dim-jh-modelLabelName' }, String(model.name ?? '')));
   }
   /**
    * ★ **腿 2 也要 accent**（2026-12-08）：这里只有宿主给的 `badge.text`，
@@ -438,13 +486,12 @@ export function ModelLabel(props) {
    *    正是「两处颜色不一致」那个老缺陷的形态。
    */
   const hostAccent = accentByLabelText(hostText);
-  return React.createElement('span', { className: 'dim-jh-modelLabel' }, ...orderBadgeParts(props.placement,
-    React.createElement('span', { className: 'dim-jh-modelLabelName', title: nameTitle }, String(model.name ?? '')),
+  return React.createElement('span', { className: 'dim-jh-modelLabel', ref: rootRef, 'data-row-title': rowTitle }, ...orderBadgeParts(props.placement,
+    React.createElement('span', { className: 'dim-jh-modelLabelName' }, String(model.name ?? '')),
     React.createElement('span', {
       className: 'dim-jh-modelPromoChip',
       'data-tone': hostBadgeToneOf(badge.tone),
       ...(hostAccent === undefined ? {} : { 'data-accent': hostAccent }),
-      title: `${hostText}\n${ctxLine}`,
     }, hostText)));
 }
 

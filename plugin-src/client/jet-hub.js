@@ -143,7 +143,7 @@ import {
   centerTotals,
   visibleCenterSections,
 } from './model-center.js';
-import { modelHoverText } from './model-info-format.js';
+import { modelHoverText, badgeTextOf } from './model-info-format.js';
 // 聚合面板的判定与文案（单测环境没有 react ⇒ 必须抽成纯函数才能覆盖）。
 import {
   candidateKeyOf,
@@ -3212,6 +3212,11 @@ function AccountCard({ account, index, order, provider, onToggle, onDelete, onRe
  */
 function ModelToggle({ provider, model, busy, onToggle, onRestore }) {
   const dead = model.dead === true;
+  /** 「需福利包」的完整解释（并入行 title，保持单一 tooltip）。 */
+  const BENEFIT_NOTE = '该模型只由 benefit（免费额度）通道提供：请求必须带 maas_type: benefit。'
+    + '账号需要能领到福利包 —— 插件会在首次请求时自动替你领一次（幂等），'
+    + '领不到就没法用这个模型，最终会如实报「002002009.404 模型未注册」。'
+    + '纯积分制账号通常属于这种情况；换一个有福利包的账号即可。';
   /**
    * 「需福利包」标记（Gitee issue IKJOF7）。
    *
@@ -3255,19 +3260,26 @@ function ModelToggle({ provider, model, busy, onToggle, onRestore }) {
     && model.description.replace(/[\p{Cf}\p{Cc}\p{Cs}\p{Mn}\p{Me}\u115F\u1160\u2800\u3164\uFFA0\uFFFC]/gu, '').trim().length > 0
     ? model.description
     : undefined;
+  /** 活动徽标文案与「需福利包」解释并入行 title（单一 tooltip，内层不再挂 title）。 */
+  const badgeText = badgeTextOf(model.badge);
+  const benefitNote = benefitOnly ? BENEFIT_NOTE : undefined;
   return React.createElement('label', {
     className: 'dim-jh-modelRow',
     'data-disabled': model.disabled ? 'true' : 'false',
     'data-dead': dead ? 'true' : 'false',
     // 有介绍时 title 让给**介绍全文**（行内会 ellipsis，悬停是唯一能看全的地方）；
     // 没有介绍时保持旧行为（显示 id）。已下架的提示优先，不能被子介绍顶掉。
-    title: modelHoverText({
-      name: model.name,
-      id: model.id,
-      contextWindow: model.contextWindow,
-      description,
-      dead,
-    }),
+    title: [
+      modelHoverText({
+        name: model.name,
+        id: model.id,
+        contextWindow: model.contextWindow,
+        description,
+        dead,
+      }),
+      benefitNote,
+      badgeText.length > 0 ? badgeText : undefined,
+    ].filter((line) => typeof line === 'string' && line.length > 0).join('\n'),
   },
     // ⚠️ 供应商图标放在**行首**（与左栏供应商列表同一视觉语言，用户 2026-10-26
     //    要求：「给所有页面供应商和模型左侧 + 供应商图标」）。
@@ -3297,10 +3309,7 @@ function ModelToggle({ provider, model, busy, onToggle, onRestore }) {
       benefitOnly
         ? React.createElement('span', {
           className: 'dim-jh-modelBenefitOnly',
-          title: '该模型只由 benefit（免费额度）通道提供：请求必须带 maas_type: benefit。'
-            + '账号需要能领到福利包 —— 插件会在首次请求时自动替你领一次（幂等），'
-            + '领不到就没法用这个模型，最终会如实报「002002009.404 模型未注册」。'
-            + '纯积分制账号通常属于这种情况；换一个有福利包的账号即可。',
+          // 解释已并入行 title（单一 tooltip），此处不再自带 title。
         }, '需福利包')
         : null,
       /**
@@ -3331,21 +3340,8 @@ function ModelToggle({ provider, model, busy, onToggle, onRestore }) {
        */
       ...(() => {
         const badge = model.badge;
-        if (badge === null || typeof badge !== 'object') return [];
-        const raw = badge.text;
-        let text = '';
-        if (typeof raw === 'string') text = raw;
-        else if (raw !== null && typeof raw === 'object') {
-          const obj = raw;
-          if (typeof obj.zh === 'string' && obj.zh.length > 0) text = obj.zh;
-          else if (typeof obj.en === 'string' && obj.en.length > 0) text = obj.en;
-          else {
-            for (const v of Object.values(obj)) {
-              if (typeof v === 'string' && v.length > 0) { text = v; break }
-            }
-          }
-        }
-        const trimmed = text.trim();
+        // 文案解析与行 title 共用 badgeTextOf（单一实现）；空文案不画。
+        const trimmed = badgeTextOf(badge);
         if (trimmed.length === 0) return [];
         const tone = typeof badge.tone === 'string' ? badge.tone : 'neutral';
         const color = typeof badge.color === 'string' ? badge.color : undefined;
@@ -3370,7 +3366,7 @@ function ModelToggle({ provider, model, busy, onToggle, onRestore }) {
            *    保留它是为了「若宿主将来透传 color」时自动生效。**不要**指望它上色。
            */
           ...(color === undefined ? {} : { style: { color } }),
-          title: trimmed,
+          // 文案已并入行 title（单一 tooltip），此处不再自带 title。
         }, trimmed)];
       })(),
       React.createElement('code', { className: 'dim-jh-modelId' }, model.id),
@@ -3399,9 +3395,8 @@ function ModelToggle({ provider, model, busy, onToggle, onRestore }) {
       description !== undefined
         ? React.createElement('span', {
           className: 'dim-jh-modelDesc',
-          // 完整描述进 title：行内 still 会 ellipsis（半角 60 字在窄面板放不下），
-          // 悬停是唯一能看到全文的地方。
-          title: description,
+          // ⚠️ 单一 tooltip：完整描述已在**行** title 里（modelHoverText 组合），
+          //    这里不再自带 title，避免「第二行一个 tooltip、行另一个」的嵌套。
         }, description)
         : null),
     dead

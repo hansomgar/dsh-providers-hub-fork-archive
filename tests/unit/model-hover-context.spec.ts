@@ -94,6 +94,15 @@ describe('model-info-format：悬停文案', () => {
     expect(dead).toContain('上游已下架')
     expect(dead).toContain('最大上下文：1M（1,000,000 tokens）')
   })
+
+  it('★ badgeTextOf：单语 / 分语 / 无文案', () => {
+    expect(fmt.badgeTextOf({ text: ' 限时免费 ' })).toBe('限时免费')
+    expect(fmt.badgeTextOf({ text: { en: 'Free', zh: '限免' } })).toBe('限免')
+    expect(fmt.badgeTextOf({ text: { en: 'Free' } })).toBe('Free')
+    expect(fmt.badgeTextOf({ text: {} })).toBe('')
+    expect(fmt.badgeTextOf(null)).toBe('')
+    expect(fmt.badgeTextOf(undefined)).toBe('')
+  })
 })
 
 describe('ModelLabel：名字悬停走 model.list 兜底', () => {
@@ -135,12 +144,16 @@ describe('ModelLabel：名字悬停走 model.list 兜底', () => {
       placement: 'option',
       selected: false,
     })
-    const names = findAll(created[0], "dim-jh-modelLabelName")
+    const root = created[created.length - 1]
+    const names = findAll(root, "dim-jh-modelLabelName")
     expect(names).toHaveLength(1)
-    const title = String(names[0]!.props.title ?? '')
+    // 单一 tooltip：组合文案在 root 的 data-row-title（运行时写回宿主行），
+    // 内部名字节点不再自带 title。
+    const title = String(root.props['data-row-title'] ?? '')
     expect(title, '必须含模型名').toContain('MiniMax-M4 · x0.72')
     expect(title, '必须含 id').toContain('minimax-m4')
     expect(title, '必须含兜底来的 500K').toContain('最大上下文：500K（500,000 tokens）')
+    expect(names[0]!.props.title, '名字节点不得自带 title').toBeUndefined()
     // 只取一次该 provider 的上下文（缓存生效，不逐行重复请求）
     const modelListCalls = rpcCount >= 1
     expect(modelListCalls).toBe(true)
@@ -156,8 +169,8 @@ describe('ModelLabel：名字悬停走 model.list 兜底', () => {
       selected: true,
     })
     await flush()
-    const names = findAll(created[0], "dim-jh-modelLabelName")
-    expect(String(names[0]!.props.title ?? '')).toContain('最大上下文：1M（1,000,000 tokens）')
+    const root2 = created[created.length - 1]
+    expect(String(root2.props['data-row-title'] ?? '')).toContain('最大上下文：1M（1,000,000 tokens）')
   })
 
   it('★★★ props.rpcCall 缺失（single 槽不喂 inject）时靠模块级出口兜底', async () => {
@@ -182,8 +195,8 @@ describe('ModelLabel：名字悬停走 model.list 兜底', () => {
       placement: 'option',
       selected: false,
     })
-    const names = findAll(created[0], 'dim-jh-modelLabelName')
-    expect(String(names[0]!.props.title ?? '')).toContain('最大上下文：500K（500,000 tokens）')
+    const root3 = created[created.length - 1]
+    expect(String(root3.props['data-row-title'] ?? '')).toContain('最大上下文：500K（500,000 tokens）')
   })
 
   it('★★ 带徽标行的 chip 悬停也带上下文（不再只有促销文案）', async () => {
@@ -224,10 +237,31 @@ describe('ModelLabel：名字悬停走 model.list 兜底', () => {
       placement: 'option',
       selected: false,
     })
-    const chips = findAll(created[created.length - 1], "dim-jh-modelPromoChip")
+    const root4 = created[created.length - 1]
+    const chips = findAll(root4, "dim-jh-modelPromoChip")
     expect(chips).toHaveLength(1)
-    const chipTitle = String(chips[0]!.props.title ?? '')
-    expect(chipTitle).toContain('每日赠送免费额度')
-    expect(chipTitle).toContain('最大上下文：200K（200,000 tokens）')
+    const rowTitle = String(root4.props['data-row-title'] ?? '')
+    expect(rowTitle).toContain('每日赠送免费额度')
+    expect(rowTitle).toContain('最大上下文：200K（200,000 tokens）')
+    expect(chips[0]!.props.title, 'chip 不得自带 title（单一 tooltip）').toBeUndefined()
+  })
+
+  it('★★★ setSingleRowTitle：覆盖宿主行 title、内部无嵌套、卸载恢复', () => {
+    // 伪造 DOM 链：root → 中间 span（无 title）→ 宿主行（有 title=只有名字）
+    const hostRow: any = {
+      parentElement: null,
+      attrs: { title: 'MiniMax-M4 · x1→x0.8' } as Record<string, string>,
+      hasAttribute(k: string) { return k in this.attrs },
+      getAttribute(k: string) { return this.attrs[k] ?? null },
+      setAttribute(k: string, v: string) { this.attrs[k] = v },
+      removeAttribute(k: string) { delete this.attrs[k] },
+      matches() { return false },
+    }
+    const mid: any = { parentElement: hostRow, hasAttribute: () => false, matches: () => false }
+    const root: any = { parentElement: mid }
+    const restore = mod.setSingleRowTitle(root, '组合文案\n最大上下文：1M')
+    expect(hostRow.attrs.title, '宿主行 title 被覆盖为组合文案').toBe('组合文案\n最大上下文：1M')
+    restore()
+    expect(hostRow.attrs.title, '卸载恢复宿主原 title').toBe('MiniMax-M4 · x1→x0.8')
   })
 })

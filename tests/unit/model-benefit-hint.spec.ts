@@ -137,7 +137,9 @@ describe('设置页「需福利包」角标（IKJOF7）', () => {
     // 行内只放极短帽子（≤ 5 个汉字，与「已下架」同一取舍：解释全进 title）。
     expect(textsOf(marks[0])).toBe('需福利包')
 
-    const title = String(marks[0].props.title)
+    // 单一 tooltip：解释并入**行** title；角标自身不再带 title。
+    expect(marks[0].props.title, '角标不得自带 title（避免嵌套双 tooltip）').toBeUndefined()
+    const title = String(row.props.title)
     // 解释必须讲清三件事，否则用户仍然不知道该怎么办：
     //   ① 为什么要特殊对待（要带 maas_type 头）
     //   ② 插件会做什么（自动领一次，幂等）

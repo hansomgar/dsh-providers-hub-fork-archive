@@ -35,6 +35,8 @@ const RPC = readFileSync(resolve(process.cwd(), 'src/jet-hub-rpc.ts'), 'utf8')
 const TYPES = readFileSync(resolve(process.cwd(), 'src/types.ts'), 'utf8')
 const CLIENT = readFileSync(resolve(process.cwd(), 'plugin-src/client/jet-hub.js'), 'utf8')
 const STYLES = readFileSync(resolve(process.cwd(), 'plugin-src/client/jet-hub-styles.js'), 'utf8')
+// 文案解析已收敛到共享格式化模块（行 title 与徽标共用 badgeTextOf）。
+const FORMAT = readFileSync(resolve(process.cwd(), 'plugin-src/client/model-info-format.js'), 'utf8')
 
 describe('★★★ 服务端：model.list 必须透传 badge', () => {
   it('★★★ RpcModelListEntry 必须有 badge 字段', () => {
@@ -89,12 +91,14 @@ describe('★★★ 客户端：设置页必须渲染徽标', () => {
      *  正则仍匹配到那段字样 ⇒ 用例照样全绿）。
      * ⇒ 断言 `if` 的开头**不得**被 `false &&` 短路。
      */
-    expect(CLIENT, '★★ 必须认 string').toMatch(/if \(typeof raw === 'string'\) text = raw/)
-    expect(CLIENT, '★★★ 必须认 { en, zh } 对象').toMatch(/if \(typeof obj\.zh === 'string' && obj\.zh\.length > 0\) text = obj\.zh/)
+    expect(FORMAT, '★★ 必须认 string').toMatch(/if \(typeof raw === 'string'\) text = raw/)
+    expect(FORMAT, '★★★ 必须认 { en, zh } 对象').toMatch(/if \(typeof raw\.zh === 'string' && raw\.zh\.length > 0\) text = raw\.zh/)
     expect(
-      CLIENT,
+      FORMAT,
       '★★★ 该分支不得被 `false &&` 之类短路禁用（变异 M6 的形态）',
-    ).not.toMatch(/if \(false &&[^)]*typeof obj\.zh/)
+    ).not.toMatch(/if \(false &&[^)]*typeof raw\.zh/)
+    // 行 title 与徽标必须共用同一解析（单一实现），不许各写一套。
+    expect(CLIENT, '★★ 客户端必须调用共享 badgeTextOf').toContain('badgeTextOf(')
   })
 
   it('★★★ 取不到文案 ⇒ 不画（不画 [object Object]）', () => {

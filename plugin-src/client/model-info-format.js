@@ -53,6 +53,30 @@ export function contextLine(contextWindow) {
 }
 
 /**
+ * 宿主/上游徽标文案（`badge.text` 可能是单语字符串或分语表）。
+ * 取 zh 优先 → en → 第一个字符串值；都没有返回 ''（调用方据此不画）。
+ *
+ * @param {unknown} badge 形如 `{ text, tone, color }`
+ * @returns {string} 修剪后的文案；无可用文案返回 ''
+ */
+export function badgeTextOf(badge) {
+  if (badge === null || typeof badge !== 'object') return ''
+  const raw = badge.text
+  let text = ''
+  if (typeof raw === 'string') text = raw
+  else if (raw !== null && typeof raw === 'object') {
+    if (typeof raw.zh === 'string' && raw.zh.length > 0) text = raw.zh
+    else if (typeof raw.en === 'string' && raw.en.length > 0) text = raw.en
+    else {
+      for (const v of Object.values(raw)) {
+        if (typeof v === 'string' && v.length > 0) { text = v; break }
+      }
+    }
+  }
+  return text.trim()
+}
+
+/**
  * 一行模型提示文案（名字 + id + 最大上下文 + 可选介绍）。
  *
  * @param {object} input

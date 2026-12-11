@@ -180,10 +180,13 @@ describe('ModelLabel：自家渠道的候选行（腿 1）', () => {
      * 现在「夜间折扣」按语义落 success（折扣类 → 绿）。+
      */
     expect(chip.props['data-tone']).toBe('success')
-    // ⚠️ 这条才是本次移植的目的：title 必须**长过** label，且含上游那句说明。
-    expect(chip.props.title).toContain('每日赠送免费额度')
-    expect(chip.props.title.length).toBeGreaterThan(chip.children.join('').length)
-    expect(chip.props.title.split(' · ').length).toBeGreaterThanOrEqual(2)
+    // ⚠️ 单一 tooltip：长文案写在**宿主行**（root 的 data-row-title 供断言），
+    // chip 自身不再带 title（避免嵌套双 tooltip）。
+    const rowTitle = String(root.props['data-row-title'] ?? '')
+    expect(rowTitle).toContain('每日赠送免费额度')
+    expect(rowTitle.length).toBeGreaterThan(chip.children.join('').length)
+    expect(rowTitle.split(' · ').length).toBeGreaterThanOrEqual(2)
+    expect(chip.props.title, 'chip 不得自带 title（单一 tooltip）').toBeUndefined()
     // 名字那格保留宿主给的展示名（倍率后缀不许被我们吃掉）。
     expect(findAll(root, 'dim-jh-modelLabelName')[0]!.children.join(''))
       .toBe('Hy4 flash · x0.00→免费 FREE')
@@ -210,7 +213,7 @@ describe('ModelLabel：自家渠道的候选行（腿 1）', () => {
     }) as unknown as Node
     const chip = findAll(root, 'dim-jh-modelPromoChip')[0]
     expect(chip.children.join('')).toBe('Free now')
-    expect(chip.props.title).toContain('Free daily quota')
+    expect(String(root.props['data-row-title'])).toContain('Free daily quota')
   })
 
   it('★★ 反向对照：候选表里有这家但**不是这一行** ⇒ 不画 chip', async () => {
@@ -319,9 +322,10 @@ describe('ModelLabel：外来渠道的行必须保住宿主徽标（腿 2）', (
     expect(chip).toBeDefined()
     expect(chip.children.join('')).toBe('Free now')
     expect(chip.props['data-tone']).toBe('success')
-    // 外来徽标没有长句可给（数据不在我们手里）⇒ title 回落成短标签,
+    // 外来徽标没有长句可给（数据不在我们手里）⇒ 行 title 回落成短标签,
     // 刻意如此：宁可重复一句，也不替上游编一句。
-    expect(String(chip.props.title)).toContain('Free now')
+    expect(String(root.props['data-row-title'])).toContain('Free now')
+    expect(chip.props.title, 'chip 不得自带 title（单一 tooltip）').toBeUndefined()
   })
 
   it('★★ 同一份 badge 给中文读者 ⇒ 换成本地区文案', async () => {
@@ -414,10 +418,12 @@ describe('ModelLabel：外来渠道的行必须保住宿主徽标（腿 2）', (
     const nameNode = findAll(root, 'dim-jh-modelLabelName')[0]
     expect(nameNode, '名字节点必须存在').toBeTruthy()
     expect(nameNode!.children.join('')).toBe('Plain Model')
-    // 新需求：即使没有 badge，名字也要有「名字 + id + 最大上下文」悬停。
-    expect(String(nameNode!.props.title)).toContain('Plain Model')
-    expect(String(nameNode!.props.title)).toContain('a')
-    expect(String(nameNode!.props.title)).toContain('最大上下文')
+    // 新需求：即使没有 badge，行也要有「名字 + id + 最大上下文」的单一悬停。
+    const rowTitle = String(root.props['data-row-title'] ?? '')
+    expect(rowTitle).toContain('Plain Model')
+    expect(rowTitle).toContain('a')
+    expect(rowTitle).toContain('最大上下文')
+    expect(nameNode!.props.title, '名字节点不得自带 title（单一 tooltip）').toBeUndefined()
   })
 
   it('★★★ badge.text 形状畸形（null / 数组）⇒ 不抛、落裸名字', async () => {

@@ -92,8 +92,8 @@ describe('模型行 · 模型介绍（第二行 + 完整描述进 title）', () 
     expect(descs, '有介绍时必须画第二行').toHaveLength(1)
     // ⚠️ 文案必须**逐字**是上游给的（不裁 `【限时体验】`、不改写措辞）。
     expect(textsOf(descs[0]!)).toBe(DESC)
-    // 行内会被 ellipsis 截断 ⇒ 完整描述必须在 title 里能看到。
-    expect(descs[0]!.props.title).toBe(DESC)
+    // 单一 tooltip：完整描述在**行** title 里；第二行 span 不再自带 title。
+    expect(descs[0]!.props.title, '第二行不得自带 title（避免嵌套双 tooltip）').toBeUndefined()
     // 行本身的 title 现在同时给出「名字（id）+ 最大上下文 + 完整介绍」。
     expect(String(row.props.title)).toContain(DESC)
     expect(String(row.props.title)).toContain(BASE.id)
