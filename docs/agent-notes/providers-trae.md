@@ -2250,3 +2250,48 @@ done: { finish_reason:"tool_calls"|"stop" }
 **不丢语义、但丢结构**（角色权威 + tool_call_id 关联弱化）。对 DSH 这种靠系统提示 + 精确工具往返的
 agent 是减分项。**`llm_raw_chat` 用 native `messages` 数组，角色/tool_calls/tool_call_id 原样保留，
 完全绕开此问题** —— 这是它比 remote 会话更适合 DSH 的又一理由。（影响程度为形状推断，未做拍平 vs native 对照实测。）
+
+---
+
+## ✅✅✅ 十二、`llm_raw_chat` 全面可行性实测（2026-12-11，真机逐项）
+
+> 用户要求「全面测试 llm_raw_chat 是否可行」。harness：`.agents_temp/llm-raw-harness.cjs`
+> （SSE 解析 + native messages/tools 转换），用例 `test-llm-raw-{1,2,3}.cjs`。
+
+### ① 已验证可行（DSH 核心全过）
+
+| 能力 | 结果 | 证据 |
+|---|---|---|
+| 文本对话 | ✅ | 200 + 正文 |
+| **系统提示权威** | ✅ | 海盗人格「呀嗬！」生效 |
+| **单轮工具调用** | ✅ | `get_weather({city:"北京"})`，finish=tool_calls |
+| **并行工具调用** | ✅ | 一轮同时调 get_weather + get_time |
+| **多轮工具往返** | ✅ | 全量 history 重发 + tool 结果回填，模型消费「25°C晴」答「适合散步」，无多余调用 |
+| **思考强度** | ✅ | low=93 / high=176 reasoning_tokens，字段生效 |
+| **多模型选择** | ✅ | DeepSeek-V4-Flash / V4-Pro / glm-5 均通 |
+| 流式 + token + 缓存 | ✅ | output 增量 / token_usage / get_session_usage 命中 93% |
+
+### ② 关键实现要点（踩坑后确认）
+
+- **模型字段必须从目录解析**：`config_name` + `model_name`（多数带 `__dev`）+ **`config_source` 逐模型不同**
+  （DeepSeek 系=1，`glm-5.3-flash`=**3**）。硬编码 config_source=1 会让 glm-5.3-flash 回 4001。
+- **tools.parameters 必须 `JSON.stringify`**（对象形被 4001 拒）；去 `strict`。
+- **native messages**：content 转 `[{type:text,text}]`；assistant 带 `tool_calls:[{id,type,function:{name,arguments(串)}}]`；
+  tool 结果 `role:tool + tool_call_id + name`。
+- **headers**：`X-Ide-Version/X-App-Version 3.4.4`、`X-Ide-Version-Code 20260212`、`X-Plugin-Channel desktop`、
+  `X-App-Function/X-Ide-Function chat_v3`、`X-App-Id 6eefa01c-…`、`request-traffic-type prod`；删 `X-Uid`。
+
+### ③ 缺口 / 限制（如实登记）
+
+- **图片 inline 不被处理**：OpenAI `image_url:{url:data:…}` 回 200 但模型「看不到图」（prompt_tokens=95，图未计入）；
+  renderer block `{type:image_url,value:{mimeType,data}}` 回 4001。⇒ **llm_raw_chat 不吃 inline base64**，
+  图片须走 **TOS 上传 → `trae-res://` URI**（remote 那套上传流程，独立子任务，未在本轮验证）。
+  Trae2api-cn 的 IDE 路径也不上传图片（保留 image_url 块），其图片实际可能路由到 remote/work。
+- **`max_tokens` 不是 llm_raw_chat 的 body 字段**：`LLMRawChatV2` 字段集无 max_tokens；实测 max_tokens=30 仍输出 6802 token。
+  ⇒ 按请求限输出**不可控**；输出上限须靠目录声明 + 客户端截断，或另寻字段（`max_output_tokens` 是 remote/legacy body 的）。
+- **第三方「bai|」模型**（如 glm-5.3-flash）需 `is_custom_model` 等特殊处理，本轮未跑通（主模型已通）。
+
+### ④ 结论
+
+**DSH provider 核心能力全面可行**（文本/系统提示/单轮+并行工具/多轮工具往返/思考强度/多模型/流式/用量/缓存）。
+图片需 TOS 上传子任务；max_tokens 按请求不可控（限制）。**主体可实现，图片与输出上限是已知边界。**
