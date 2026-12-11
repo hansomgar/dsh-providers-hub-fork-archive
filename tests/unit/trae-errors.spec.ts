@@ -115,12 +115,12 @@ describe('TRAE 流内结构化码分类（2026-10-24 真实报障回归）', () 
     expect(classifyTraeStreamCode(4008)).toBe('quota-exceeded')
     expect(traeCooldownFor(classifyTraeStreamCode(4008))).toBe(24 * 3_600_000)
     /**
-     * ⚠️ **4011 于 2026-12-10 从 soft-rate 改为 abnormal-account**，
-     * 冷却也从 60 秒改成 **2 小时**：60 秒对它完全无效（8 个账号的标记
-     * 全部已过期、请求却仍失败），而反复重试会把临时限制刷成永久封禁。
+     * ⚠️ **4011 于 2026-12-11 改回短冷却 60s + 换号**：客户端身份修好后实测
+     * 8 账号全 200，剩余 4011 多为账号/时间窗口瞬时闸门（分钟级恢复），
+     * 2h 冷却会把瞬时问题变成长时间锁号（用户重启后报障形态）。
      */
     expect(classifyTraeStreamCode(4011)).toBe('abnormal-account')
-    expect(traeCooldownFor(classifyTraeStreamCode(4011))).toBe(2 * 3_600_000)
+    expect(traeCooldownFor(classifyTraeStreamCode(4011))).toBe(60_000)
   })
 
   it('表外码**没有类别**（不得回落文案表，也不得凭空升级）', () => {
@@ -138,21 +138,21 @@ describe('TRAE 流内结构化码分类（2026-10-24 真实报障回归）', () 
     expect(classifyTraeStreamCode(1005)).toBe('hard-plan')
   })
 
-  it('isRotatableTraeStreamCode：1005 / 4008 换号；4011 / 4001 / 4006 刻意不换号', () => {
+  it('isRotatableTraeStreamCode：1005 / 4008 / 4011 换号；4001 / 4006 刻意不换号', () => {
     expect(isRotatableTraeStreamCode(1005)).toBe(true)
     expect(isRotatableTraeStreamCode(4008)).toBe(true)
     /**
-     * ⚠️⚠️ **4011 于 2026-12-10 改为不换号**：判据是客户端身份（版本头/设备指纹），
-     * 换账号之后同一身份仍被判异常 ⇒ 8 个账号轮番撞同一个限制。
+     * ⚠️ **4011 于 2026-12-11 改回换号**：客户端身份修好后 4011 多为账号/时间
+     * 窗口瞬时闸门，换号即绕过；不换号+长冷却会刷成全池长时间锁号。
      */
-    expect(isRotatableTraeStreamCode(4011)).toBe(false)
+    expect(isRotatableTraeStreamCode(4011)).toBe(true)
     // 4001（模型不可调用）：换账号也是同一个模型被拒
     expect(isRotatableTraeStreamCode(4001)).toBe(false)
     // 4006（体积超限）：另有专用出口 CONTEXT_WINDOW_EXCEEDED，换号无意义
     expect(isRotatableTraeStreamCode(4006)).toBe(false)
   })
 
-  it('换号判据与类别表是同一份（表内码除 abnormal-account 外都换号）', () => {
+  it('换号判据与类别表是同一份（表内码都换号，逐格一致）', () => {
     // 反向验证：把 isRotatableTraeStreamCode 改成查一张独立表，此用例仍可能绿 ⇒
     // 故这里同时断言「表内码的类别都该换号」，两腿一起钉住。
     //
@@ -167,25 +167,21 @@ describe('TRAE 流内结构化码分类（2026-10-24 真实报障回归）', () 
     }
     // 反向对照：至少有一个换号、一个不换号，否则上面的等价断言会退化成恒真
     expect(isRotatableTraeStreamCode(4008)).toBe(true)
-    expect(isRotatableTraeStreamCode(4011)).toBe(false)
+    expect(isRotatableTraeStreamCode(4001)).toBe(false)
   })
 })
 
 describe('TRAE 换号策略', () => {
   /**
-   * ⚠️ **2026-12-10：`abnormal-account`（4011）是唯一不换号的类别**。
-   *
-   * 原用例断言「除 none 外每一类都换号」—— 那是基于「4011 = 频率超限」的错误前提。
-   * 真因是上游判**客户端**异常（`ABNORMAL_ACCOUNT_LIMIT`）：
-   * 换号之后同一个客户端身份仍然被判异常 ⇒ 只会让 8 个账号轮番撞同一个限制。
+   * ⚠️ **2026-12-11：`abnormal-account`（4011）改回换号**。
+   * 客户端身份（设备指纹/版本）修好后实测 8 账号全 200，剩余 4011 多为
+   * 账号/时间窗口瞬时闸门，换号即绕过；不换号+长冷却会刷成全池长时间锁号。
    */
-  it('除 none 与 abnormal-account 外每一类都换号', () => {
-    for (const kind of ['hard-plan', 'soft-rate', 'session-dead', 'quota-exceeded', 'not-found', 'server', 'client'] as const) {
+  it('除 none 外每一类都换号（含 abnormal-account）', () => {
+    for (const kind of ['hard-plan', 'soft-rate', 'session-dead', 'quota-exceeded', 'not-found', 'server', 'client', 'abnormal-account'] as const) {
       expect(shouldRotateTraeAccount(kind), kind).toBe(true)
     }
     expect(shouldRotateTraeAccount('none')).toBe(false)
-    // ★ 4011：不换号（判据是客户端身份，换号无益）
-    expect(shouldRotateTraeAccount('abnormal-account')).toBe(false)
   })
 
   it('只有真正需要冷却的类别才记限流标记', () => {

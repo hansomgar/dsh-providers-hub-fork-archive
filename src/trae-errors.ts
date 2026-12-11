@@ -272,7 +272,9 @@ export function isRotatableTraeStreamCode(code: number): boolean {
  * ⇒ 这一类**不换号**，直接如实抛出并长冷却。
  */
 export function shouldRotateTraeAccount(kind: TraeErrorKind): boolean {
-  if (kind === 'abnormal-account') return false
+  // 2026-12-11：4011 改回换号。实测同客户端身份 8 账号全 200，剩余 4011 多为
+  // 「账号/时间窗口」瞬时闸门（issue #239 两道闸门模型），换号即绕过；
+  // 不换号+长冷却会把瞬时窗口刷成全池长时间锁号（用户重启后报障形态）。
   return kind !== 'none'
 }
 

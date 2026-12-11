@@ -27,10 +27,11 @@ export const TRAE_COOLDOWN_MS: Record<string, number> = {
   /** 频率超限（429 类）：既有定义的短冷却 60s。 */
   'soft-rate': 60_000,
   /**
-   * 上游判当前客户端异常（4011 `ABNORMAL_ACCOUNT_LIMIT`）⇒ 2 小时。
-   * ⚠️ 原为 60s（当时误归 soft-rate），见文件头注释。
+   * 上游判异常账号（4011）⇒ 60s（2026-12-11 由 2h 改短）。
+   * 实测客户端身份修好后 4011 多为账号/时间窗口瞬时闸门（分钟级恢复），
+   * 2h 冷却会把瞬时问题变成长时间锁号；配合换号（shouldRotateTraeAccount）使用。
    */
-  'abnormal-account': 2 * 3_600_000,
+  'abnormal-account': 60_000,
   /** 404：1 小时（可能是暂时性路由问题）。 */
   'not-found': 3_600_000,
   /** 会话死亡：不靠冷却恢复（只能重登），记 0。 */

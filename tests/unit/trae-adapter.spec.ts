@@ -1430,11 +1430,10 @@ describe('TRAE 适配器 · 限流换号', () => {
    * | 冷却 | 60s | **2h** |
    * | 文案 | 原样 | **补真因说明** |
    */
-  it('★★★ 4011 不换号（只打 1 次上游）、不取下一个账号、记 2h 冷却、文案说真因', async () => {
+  it('★★★ 4011 换号（瞬时账号窗口）：取下一账号、记 60s 短冷却、第二账号成功', async () => {
     const pool = {
       findAccountIdByCredential: async () => 'trae-1',
       updateModelRateLimit: vi.fn(async () => {}),
-      /** ⚠️ 这个替身如果被调用，就说明「换号」发生了 —— 正是本用例要防的。 */
       getAvailableAccount: vi.fn(async () => ({
         entry: { id: 'trae-2', credentialRef: 'TRAE_ACCOUNT_2' },
         credential: makeCredential({ access_token: 'AT2' }),
@@ -1442,31 +1441,28 @@ describe('TRAE 适配器 · 限流换号', () => {
     }
     const { adapter, fetcher } = makeAdapter({
       accountPool: pool,
-      responses: [new Response(
-        '{"code":4011,"msg":"We\'re sorry, your requests have exceeded the rate limit. Please wait and try again later."}',
-        { status: 429 },
-      )],
+      responses: [
+        new Response(
+          '{"code":4011,"msg":"We\'re sorry, your requests have exceeded the rate limit. Please wait and try again later."}',
+          { status: 429 },
+        ),
+        sseResponse(soloSse(['output', { response: '好' }], ['done', { finish_reason: 'stop' }])),
+      ],
     })
 
-    const error = await collect(adapter, BASIC_OPTIONS).catch((e: unknown) => e)
+    const chunks = await collect(adapter, BASIC_OPTIONS)
 
-    // ① 不换号：只发 1 次上游请求（429 那条用例是 2 次）
-    expect(fetcher).toHaveBeenCalledTimes(1)
-    // ② 没有去池里取下一个账号
-    expect(pool.getAvailableAccount).not.toHaveBeenCalled()
-    // ③ 仍然记了冷却（否则用户每点一次重试就再撞一次上游）
-    expect(pool.updateModelRateLimit).toHaveBeenCalledTimes(1)
+    // ① 换号：第一账号 4011 后取下一账号，共 2 次上游请求
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    expect(pool.getAvailableAccount).toHaveBeenCalled()
+    // ② 记短冷却（60s，瞬时窗口分钟级恢复；不再 2h 长时间锁号）
+    expect(pool.updateModelRateLimit).toHaveBeenCalled()
     const until = (pool.updateModelRateLimit.mock.calls[0] as unknown[])[2] as number
     const cooldownMs = until - Date.now()
-    expect(cooldownMs).toBeGreaterThan(3_600_000) // 远大于 60s；约 2h
-    expect(cooldownMs).toBeLessThanOrEqual(2 * 3_600_000 + 5_000)
-    // ④ 文案必须讲真因（用户会本能去重登/签到，那两件事对此无效）
-    const message = String((error as Error).message)
-    expect(message).toContain('ABNORMAL_ACCOUNT_LIMIT')
-    expect(message).toContain('不是你的账号问题')
-    expect(message).toContain('不再自动换号')
-    // ⑤ 仍然是可读的上游原文（不得把上游话吞掉）
-    expect(message).toContain('exceeded the rate limit')
+    expect(cooldownMs).toBeGreaterThan(0)
+    expect(cooldownMs).toBeLessThanOrEqual(60_000 + 5_000)
+    // ③ 第二账号成功，流正常产出
+    expect(chunks.length).toBeGreaterThan(0)
   })
 
   it('全部账号受限时报 QUOTA_EXCEEDED', async () => {

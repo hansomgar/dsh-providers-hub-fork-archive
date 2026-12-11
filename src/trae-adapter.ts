@@ -1629,22 +1629,9 @@ export class TraeAdapter extends LlmAdapter {
        * ⚠️ 文案必须讲**真因**：用户第一反应会是「重登账号」或「去签到」，
        * 而这两件事对此完全无效（同一账号在官方客户端可正常使用）。
        */
-      if (lastKind === 'abnormal-account') {
-        if (this.options.accountPool !== undefined
-          && currentAccountId !== ''
-          && recordsTraeRateLimit(lastKind)) {
-          await this.options.accountPool.updateModelRateLimit(
-            currentAccountId,
-            options.model,
-            Date.now() + traeCooldownFor(lastKind),
-          )
-        }
-        throw new LlmError(
-          `trae: ${errorDetail(errorText)}${traeAbnormalAccountHint()}`,
-          httpErrorCode(lastStatus),
-          { status: lastStatus },
-        )
-      }
+      // 2026-12-11：4011（abnormal-account）不再单独「不换号+长冷却+直接抛」。
+      // 实测客户端身份修好后 4011 多为账号/时间窗口瞬时闸门，改走下面的换号循环
+      // （shouldRotateTraeAccount 已含 abnormal-account）+ 短冷却；换遍仍 4011 才如实抛。
 
       if (this.options.accountPool && shouldRotateTraeAccount(lastKind)) {
         const tried = new Set<string>()
