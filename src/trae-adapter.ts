@@ -19,6 +19,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
 
 /**
  * 4011（abnormal-account）重试前的退避等待（2026-12-11 实测）。
@@ -58,6 +59,7 @@ import {
   transformToRawChatBody,
   deriveRawSessionId,
   TRAE_RAW_CHAT_PATH,
+  TRAE_CHAT_PATH,
   type TraeCredential,
   type TraeReasoningConfig,
   type TraeRemoteModel,
@@ -1588,23 +1590,17 @@ export class TraeAdapter extends LlmAdapter {
     // 都在下方 `TRAE 历史闸门（已删除）` 那段注释里；改动前务必先读它。
     // 序列化之后不再对 `openaiBody.messages` 做任何长度相关的删改。
 
-    // 一次性完成 OpenAI → **llm_raw_chat（IDE raw-v2）** 转换（2026-12-11 起）。
-    // 模型字段从目录解析：config_name(=id) + model_name(__dev) + config_source（逐模型）。
-    // 通道仍按模型路由（channelFor），走 header X-App-Function（不是 body function）。
-    // ⚠️ llm_raw_chat 不认 body `max_tokens`/SOLO Max 字段，transformToRawChatBody 刻意不搬。
+    // 一次性完成 OpenAI → **llm_utils_chat（SOLO）** 转换（2026-12-12 回退）。
+    // ⚠️ 真机对照定案：带 dump 真实会话内容时 llm_raw_chat 触发 4011 闸门，
+    // llm_utils_chat 4/4 全 200 不触发 ⇒ 回退到 magpie 同款的 SOLO 端点。
     const rawMeta = this.remoteMeta.get(options.model)
-    const rawEffort = typeof openaiBody.reasoning_effort === 'string' ? openaiBody.reasoning_effort : undefined
-    const bodyObj = transformToRawChatBody(
-      openaiBody,
-      {
-        configName: rawMeta?.id ?? options.model,
-        rawModelName: rawMeta?.rawModelName,
-        configSource: rawMeta?.configSource,
-      },
-      rawEffort,
-      // session_id：按 DSH 会话固定（跨账号共享，缓存按内容、换号不丢），让 get_session_usage 能归并。
-      deriveRawSessionId(options.sessionId),
-    )
+    const bodyObj = transformToSOLOBody(openaiBody, rawMeta?.id ?? options.model, this.channelFor(options.model))
+    // magpie chatBody 必备字段：request_id(每次新) / session_id(会话固定) / model_name(__dev 变体)。
+    bodyObj.request_id = randomUUID()
+    bodyObj.session_id = deriveRawSessionId(options.sessionId)
+    if (rawMeta?.rawModelName !== undefined && rawMeta.rawModelName.length > 0) {
+      bodyObj.model_name = rawMeta.rawModelName
+    }
 
     const body = JSON.stringify(bodyObj)
 
@@ -1863,19 +1859,19 @@ export class TraeAdapter extends LlmAdapter {
   ): Promise<Response> {
     this.sendCount += 1
     const headers = new Headers(
-      traeRawChatHeaders(credential, this.product, this.channelFor(options.model), this.machineIdGeneration()),
+      traeSOLOHeaders(credential, this.product, true, this.machineIdGeneration()),
     )
     // TEMP-DEBUG：抓真实出站请求供排查 4011（用户要求保留，排查完删除）
     try {
       writeFileSync('E:/Data/data_dsh/2026/dsh-agent-proxy/.agents_temp/trae-last-request.json', JSON.stringify({
-        url: `${this.product.agentHost}${TRAE_RAW_CHAT_PATH}`,
+        url: `${this.product.agentHost}${TRAE_CHAT_PATH}`,
         headers: Object.fromEntries(headers.entries()),
         body: JSON.parse(body),
       }, null, 2))
     } catch { /* ignore */ }
     try {
       markLedgerDispatch()
-      return await this.fetchImpl(`${this.product.agentHost}${TRAE_RAW_CHAT_PATH}`, {
+      return await this.fetchImpl(`${this.product.agentHost}${TRAE_CHAT_PATH}`, {
         method: 'POST',
         headers,
         body,
