@@ -2383,6 +2383,23 @@ Kimi-K3.1-Pro / MiMo-V2.6-Flash 等新模型。
 3. **请求节流**：降低频率避免跨阈值，可叠加 1。
 4. ~~切 remote~~：无 4011 但丢 DSH 客户端工具，**不采用**。
 
+### ⭐⭐ 定案（2026-12-12 00:1x，e517bd60）：**回退 llm_utils_chat，带真实 dump 对照**
+
+按用户要求**用 dump 真实会话内容做样本**（不再用 tiny「只回复：好」），好账号 token 对照：
+
+| 端点 | 带 dump 真实内容 | 结果 |
+|---|---|---|
+| **llm_raw_chat** | 1411msg/1.7MB | **4011**（反复触发）|
+| **llm_utils_chat（SOLO 格式 function_call）** | 同内容 | **4/4 全 200、正常出文+工具调用** |
+
+⇒ **llm_raw_chat 才触发 4011 闸门，llm_utils_chat 不触发。** 回退到 magpie 同款 SOLO 端点。
+（SOLO body：`transformToSOLOBody` 产 `function/config_name/model` + `request_id`/`session_id`/`model_name(__dev)`；
+headers 用 `traeSOLOHeaders`；URL `TRAE_CHAT_PATH`。保留换号/退避/version-code/session_id 修复。）
+
+**修正两条旧误判**：① Dec-10 判 llm_utils_chat「整体死了」切走 —— 错，它现在能用（当时是设备号/时间闸门）；
+②「4011 与内容无关」的中间结论也错 —— 用真实 dump 才复现出端点差异（tiny 样本复现不了）。
+**关键教训：间歇风控归因必须用真实业务内容做样本，tiny 探针会得出「无关」的假结论。**
+
 ### 教训
 
 ① 官方「从不报错」≠ 上游不报错，可能是**官方透明重试**掩盖；② 间歇风控**不可按需复现**，bisect 结论会被时间翻转污染，
