@@ -2179,3 +2179,74 @@ done: { finish_reason:"tool_calls"|"stop" }
 
 ⚠️ **图片**：IDE 模式 content 支持 `image_url` 块（`_traecode_content_blocks` 保留 OpenAI image_url），
 与 remote 的 TOS 上传不同；实现时逐模型判定（沿用现有图片能力表）。
+
+---
+
+## ✅✅ 十一、Dec 10 后端点生死 + 社区调研（2026-12-11，issue + 真机双重证实）
+
+> 用户要求查「12-10 以来有更新」的同类反代项目（Trae 12-10 更新后旧端点失效）。
+> 用 GitHub API（`curl -k` 经本机 Watt Toolkit 代理，hosts 把 github 域名映射到 127.0.0.1）
+> 按 `pushed_at` 筛 ≥ 2026-12-10，并读其 issue。**结论：`llm_raw_chat` 是当前最优解，
+> 本仓路线领先于那些还在坏着的社区项目。**
+
+### ① 端点生死表
+
+| 端点 | Dec 10 后 | 证据 |
+|---|---|---|
+| **`llm_utils_chat`** `/api/agent/v3/` | 💀 **已死**（整体 4011/4001）| Coding2API #205、traework2api-panel #34（均 12-11 open 未修）+ 本仓实测 |
+| **`llm_raw_chat`** `/api/ide/v2/` | ✅ **可用** | 本仓 12-11 真机（200+tools+思考+token+缓存）；Trae2api-cn 用它 |
+| remote 会话 `/api/remote/v1/chat_sessions` | ✅ 可用，**无调用方 tools** | 本仓抓的真实网页请求（ego-browser + CDP）|
+| Agent2API「client takeover」 | ✅ 另一套架构 | 内嵌 WASM 运行时接管官方客户端，非纯 HTTP 直调 |
+
+### ② 用 `llm_utils_chat` 的项目全坏了（issue 原文）
+
+- **Coding2API #205**（12-11 open）：12-10 19:44 起所有 trae 请求 4011；
+  `GetUserInfo`/额度/模型表全正常；**5 模型 × 4 function（solo_work_lite/solo_work_remote/solo_agent/inline_chat）
+  × 3 body 字段（request_id/session_id/conversation_id）全 4011**；零消耗号也 4011
+  ⇒ **不是额度，是 `llm_utils_chat` 通路整体拒绝**。该项目还把它误按账号级 OTHER 逐号锁 10 分钟。
+- **traework2api-panel #34**（12-11 open）：所有 CN 模型/账号 4011，官方客户端同账号同网络正常；
+  评论只有「有办法处理吗?」—— **无解**。其 `constants.go` 仍 `EpChat = "/api/agent/v3/llm_utils_chat"`。
+
+⇒ 这两家都还在用废端点、都坏了、都没修。本仓早已定位真根因（device 头形状→4011，端点废弃→4001）
+并切到 `llm_raw_chat` 验证可用。
+
+### ③ 缓存命中率 —— 第三方独立证实
+
+**traework2api-panel #25**（open）：「缓存命中率恒为 0：上游 SSE 不报，真实值只在计费账单里」。
+与本仓 `get_session_usage` 实测（第二次命中 3328/3568≈93%、SSE 报 0）完全一致。
+
+### ④ 社区项目清单（pushed ≥ 12-10，与 Trae 相关）
+
+| 项目 | 星 | pushed | 端点/架构 |
+|---|---|---|---|
+| aimod-cc/Agent2API | 3588 | 12-11 | WASM「client takeover」接管客户端 |
+| misakano7545/traework2api-panel | 74 | 12-10 | **llm_utils_chat（坏）** |
+| RobbsLuo/Coding2API | 63 | 12-11 | **llm_utils_chat（坏）**；有 cache_creation 采集 COD-174 |
+| xiaofan6ya/MiraiHub | 42 | 12-10 | 多平台聚合 |
+| Wang-JQ77/dsh-trae-api | 21 | 12-08 | DSH 专用 |
+| autumnsentiment/Trae2api-cn | 130 | 11-22 | **llm_raw_chat（可用）** + remote + work |
+
+### ⑤ 为什么 `llm_raw_chat` 对 DSH 最优
+
+| DSH 需要 | llm_utils_chat | remote 会话 | **llm_raw_chat** |
+|---|---|---|---|
+| Dec 10 后可用 | ❌ | ✅ | ✅ |
+| 调用方 tools | — | ❌ | ✅ |
+| 无状态全量 history | — | ❌ | ✅ |
+| 思考强度 | — | ✅ | ✅ |
+
+**只有 `llm_raw_chat` 同时满足「可用 + 调用方 tools + 无状态 history」**。
+
+### ⑥ 网页版真实请求（ego-browser + CDP 抓，证实 remote 协议）
+
+登录 work.trae.cn（超帅枫），CDP `Network.requestWillBeSent` 抓到：
+`POST …/chat_sessions/{id}/messages`（`query` 拍平文本 + `content:[]` + `agent_type/id:solo_agent_remote`
++ `model_selection_strategy:auto` + `common_params`）+ `GET …/events?reply_to_message_id=…`。
+与本仓桌面插桩逆向逐字吻合。⚠️ 网页 Work 走**会话端点**（无调用方 tools）；插件该用 **`llm_raw_chat`**。
+
+### ⑦ 拍平历史的影响（remote 会话 vs native）
+
+`flatten_query` 把历史拼成 `[System]/[Assistant]/[Client Tool Result]` 文本塞 `query`：
+**不丢语义、但丢结构**（角色权威 + tool_call_id 关联弱化）。对 DSH 这种靠系统提示 + 精确工具往返的
+agent 是减分项。**`llm_raw_chat` 用 native `messages` 数组，角色/tool_calls/tool_call_id 原样保留，
+完全绕开此问题** —— 这是它比 remote 会话更适合 DSH 的又一理由。（影响程度为形状推断，未做拍平 vs native 对照实测。）
