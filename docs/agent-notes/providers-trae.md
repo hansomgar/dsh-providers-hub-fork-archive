@@ -2295,8 +2295,16 @@ agent 是减分项。**`llm_raw_chat` 用 native `messages` 数组，角色/tool
   ⚠️ **待深挖（用户实证）**：用户实际使用 Trae IDE 时**图片是支持的** ⇒ 桌面发图必走了本轮未找到的端点/机制
   （可能 IDE 聊天发图时切到 remote/agent 模式，或另有未公开的多模态 raw 变体）。**本轮「llm_raw_chat 不支持图片」
   仅指 chat_v3 + messages.content 这条路；不代表 Trae IDE 整体不支持图片。后续需抓桌面发图的实际路由再定。**
-- **`max_tokens` 不是 llm_raw_chat 的 body 字段**：`LLMRawChatV2` 字段集无 max_tokens；实测 max_tokens=30 仍输出 6802 token。
-  ⇒ 按请求限输出**不可控**；输出上限须靠目录声明 + 客户端截断（`max_output_tokens` 是 remote/legacy body 的字段）。
+- **`max_tokens` 请求值被忽略，输出按模型声明上限 cap（2026-12-11 三层实测）**：
+  - **请求能发多大**：≥200000 都接受（HTTP 200，**不像旧 SOLO 发 131072 就 4xx**）；
+  - **请求值生效吗**：❌ 忽略（发 30 仍输出 6802；发 100000 也只到模型上限）；
+  - **实际输出上限**：✅ 按目录 `model_detail_list[].max_tokens` cap，撞到就 `finish=length`
+    （强制重复输出实测：DeepSeek-V4-Flash `completion_tokens=16000` 恰好 = `__dev` 声明，`finish=length`）。
+  - 各模型上限：常规 `__dev` **16000**（多数）/ **32000**（kimi-k3.1-pro、mimo-v2.6-flash）；Max `__max` **64000**。
+  ⇒ **「最大 max_tokens」= 模型声明上限，不是请求填的值**。要更长输出开 **Max 模式**（64000），调大 max_tokens 没用。
+  ⇒ `clampTraeMaxTokens` 钳到 64000 恰对齐 Max 上限；常规模式上游自 cap 16000，钳制不影响。
+  ⚠️ 与改造前 SOLO 不同：SOLO 认 max_tokens（钳制实际生效），raw 端点忽略它（按模型上限）。
+  （`max_output_tokens` 是 remote/legacy body 的字段，raw-v2 无。）
 - **第三方「bai|」模型**（如 glm-5.3-flash，config_source=3）需 `is_custom_model` 等特殊处理，本轮未跑通（主模型 DeepSeek-Flash/Pro、glm-5 已通）。
 
 ### ④ 结论
