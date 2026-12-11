@@ -4013,6 +4013,48 @@ function registerJetHubEndpoints(
   }
 
   /**
+   * ★★★ **「判重命中」的登录终态**（2026-12-12）。
+   *
+   * ## 为什么不能走普通失败通道
+   *
+   * 客户端的登录终态失败会把**整块账号列表**切成错误态（`phase='error'` +
+   * 「重新读取」按钮）⇒ 用户看到「登录失败：该账号已存在…」占满面板，会以为
+   * **全部凭据都坏了**（用户 2026-12-12 截图报障）。判重不是故障 —— 它是
+   * 「这个账号你已经有了」，必须走**弹窗**且列表保持原样。
+   *
+   * ⇒ 用一个带短 TTL 的旁路表把它单独标出来，`login.poll` 优先命中它并回
+   * `{done:true, success:false, duplicate:true}`；客户端据此走弹窗而不是错误态。
+   *
+   * ⚠️ TTL 取与客户端轮询上限同量级（5 分钟）：正常情况一拍（1 秒）内就被消费。
+   * ⚠️ 只保留最近若干条（同 `loginMergedRedirect` 的容量纪律，防长跑进程膨胀）。
+   */
+  const duplicateLoginNotices = new Map<string, { message: string; at: number }>()
+  const DUPLICATE_LOGIN_TTL_MS = 5 * 60_000
+  const DUPLICATE_LOGIN_LIMIT = 32
+
+  function rememberDuplicateLogin(id: string, message: string): void {
+    const now = Date.now()
+    for (const [key, value] of duplicateLoginNotices) {
+      if (now - value.at > DUPLICATE_LOGIN_TTL_MS) duplicateLoginNotices.delete(key)
+    }
+    while (duplicateLoginNotices.size >= DUPLICATE_LOGIN_LIMIT) {
+      const oldest = duplicateLoginNotices.keys().next()
+      if (oldest.done === true) break
+      duplicateLoginNotices.delete(oldest.value)
+    }
+    duplicateLoginNotices.set(id, { message, at: now })
+  }
+
+  /** 取一次即删（`login.poll` 会每秒一拍，留着会反复弹窗）。 */
+  function takeDuplicateLogin(id: string): string | undefined {
+    const entry = duplicateLoginNotices.get(id)
+    if (entry === undefined) return undefined
+    duplicateLoginNotices.delete(id)
+    if (Date.now() - entry.at > DUPLICATE_LOGIN_TTL_MS) return undefined
+    return entry.message
+  }
+
+  /**
    * 已尝试过**昵称回填**的账号 id（`account.list` 的自愈路径用）。
    *
    * ⚠️ 为什么需要这个闸门：回填昵称要**发一次上游资料请求**。若不记，每次
@@ -8516,9 +8558,14 @@ function registerJetHubEndpoints(
                   `[jet-hub] qwenworkintl 登录判重命中：${duplicate.id} 已有同一账号`
                   + `（user_id ${userId.slice(0, 8)}…）⇒ 本次登录不保存，占位 ${id} 已移除`,
                 )
-                recordLoginFailure(
+                /**
+                 * ⚠️ 走**旁路**而不是 `recordLoginFailure`（2026-12-12 用户报障）：
+                 * 普通失败通道会让客户端把**整块账号列表**切成错误态，用户以为
+                 * 全部凭据都坏了。判重是「你已经有了这个账号」，必须用弹窗提示。
+                 */
+                rememberDuplicateLogin(
                   id,
-                  new Error('该账号已存在（同一账号已在账号池中），本次登录未保存。请直接使用已有账号。'),
+                  '该账号已存在：同一账号已在账号池中，本次登录未保存。请直接使用已有的那个账号。',
                 )
                 await pool.removeAccount(id)
                 return
@@ -9247,6 +9294,22 @@ function registerJetHubEndpoints(
          *（十几处分支逐一核对过，含 accio 由 `startLogin` 自己登记），故「条目在」
          * 期间不会有本账号 id 的失败记录。
          */
+        /**
+         * ★ 判重命中优先于一切（2026-12-12）：它不是故障，必须走弹窗而不是
+         * 客户端的「整块列表切错误态」。取一次即删（poll 每秒一拍）。
+         */
+        const duplicateNotice = takeDuplicateLogin(req.accountId)
+        if (duplicateNotice !== undefined) {
+          return {
+            ok: true,
+            value: {
+              done: true,
+              success: false,
+              duplicate: true,
+              error: duplicateNotice,
+            } satisfies RpcPollLoginResponse,
+          }
+        }
         const failure = loginFailureOf(req.accountId)
         if (failure !== undefined) {
           return {

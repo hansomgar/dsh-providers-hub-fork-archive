@@ -397,3 +397,28 @@ block-start(index, blockType:'tool-call')
 
 已存在的**历史重复账号**不会被自动清理（本次只保证「以后不再新增」）。
 若要合并历史重复，需要另做「检测重复 + 手工合并」入口，本轮未做。
+### 判重提示改为弹窗（2026-12-12，用户报障）
+
+**现象**：判重命中后，整块面板变成「登录失败：该账号已存在…」+「重新读取」按钮。
+用户原话：「不应该这样提示…容易让人以为全部凭据都坏了」。
+
+**根因**：客户端登录轮询的终态失败一律 `setError()` + `setPhase('error')` —— 那是
+**面板级**状态，渲染出来会把**整块账号列表**替换成错误态。判重只是「你已经有这个
+账号了」，不该让任何已有卡片消失。
+
+**修法**（两侧同改）：
+
+| 侧 | 改动 |
+|---|---|
+| 宿主 | `login.poll` 的响应加 `duplicate?: boolean`；判重命中不再走 `recordLoginFailure`，改走带 5 分钟 TTL 的旁路表 `duplicateLoginNotices`，poll 优先命中它并回 `{done:true, success:false, duplicate:true, error}` |
+| 客户端 | 新增纯函数 `loginPollFailureOutcome(pollRes)` 分类成 `duplicate` / `error` / `pending` / `done`；`duplicate` ⇒ 弹窗（`loginDuplicateNotice`）+ `loadAccounts()`，**不**碰 `phase`；其余失败沿用错误态 |
+
+⚠️ 客户端那个字面判据 `if (pollRes?.success === false) {` **必须保留**：它是
+`login-poll-terminal-failure.spec.ts` 三条守卫的锚点（先判 success 再判 done /
+失败分支必须有 `setError` / 判据只能有一处）。分类细节放在 `loginPollFailureOutcome` 里，
+不要把判据挪到外面 —— 会同时让三条守卫失去锚点（本轮实测：一挪就 3 条红）。
+
+⚠️ `duplicate` 只认布尔 `true`（字符串 `'true'` 不算）：脏数据不得触发弹窗。
+
+**守卫**：`tests/unit/login-poll-duplicate-outcome.spec.ts` 8 条；变异 3/3 有牙
+（判重归成 error / 只判真值 / 先判 done 再判 success）。全量 16984 通过。

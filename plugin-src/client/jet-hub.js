@@ -6073,6 +6073,39 @@ function ZcodeAutoCheckinToggle({ rpcCall }) {
 }
 
 
+/**
+ * ★★★ **分类 `login.poll` 的终态**（2026-12-12 用户报障的修法落点）。
+ *
+ * 缺陷：登录终态失败原先一律走面板级 `setError` + `setPhase('error')`，那会把
+ * **整块账号列表**替换成「错误 + 重新读取」⇒ 用户以为**全部凭据都坏了**。
+ *
+ * 判重（宿主回 `duplicate: true`）只是「你已经有这个账号了」，属于**提示**，
+ * 必须走弹窗且列表保持不变 ⇒ 单独分类成 `duplicate`。
+ *
+ * ⚠️ 判据顺序：`success === false` 先于 `done`（Gitee issue IKLI7J）——
+ *   后端把失败原因放在 `error` 里，只判 `done` 会把原因整体丢掉。
+ *
+ * @param {any} pollRes - `login.poll` 的返回值。
+ * @returns {{kind:'duplicate'|'error'|'pending'|'done', message?:string}}
+ */
+export function loginPollFailureOutcome(pollRes) {
+  if (pollRes && pollRes.success === false) {
+    const message = typeof pollRes.error === 'string' && pollRes.error.length > 0 ? pollRes.error : undefined;
+    if (pollRes.duplicate === true) {
+      return {
+        kind: 'duplicate',
+        message: message || '该账号已存在，本次登录未保存。请直接使用已有的那个账号。',
+      };
+    }
+    return {
+      kind: 'error',
+      message: message || '登录失败（宿主未给出原因），请重新点击「+ 新建账号」。',
+    };
+  }
+  if (!pollRes || pollRes.done !== true) return { kind: 'pending' };
+  return { kind: 'done' };
+}
+
 function ProviderPanel({
   provider,
   rpcCall,
@@ -6270,6 +6303,17 @@ function ProviderPanel({
    * 形状：`{ accountId, value, error, busy }`；`null` 表示当前不在等待回调。
    */
   const [manualCallback, setManualCallback] = React.useState(null);
+  /**
+   * ★★★ **「判重命中」的弹窗文案**（2026-12-12 用户报障）。
+   *
+   * 缺陷：登录终态失败原先一律 `setError()` + `setPhase('error')` —— 那是**面板级**
+   * 状态，会把整块账号列表替换成「错误 + 重新读取」。用户看到「登录失败：该账号已存在」
+   * 占满面板，以为**全部凭据都坏了**。
+   *
+   * ⇒ 判重（`pollRes.duplicate === true`）改走这个独立 state，渲染成**弹窗**，
+   *   账号列表保持原样。
+   */
+  const [loginDuplicateNotice, setLoginDuplicateNotice] = React.useState(null);
   /**
    * 「提交回调链接」的**同步单飞**闸门（PR #57 对抗审计 P3-a）。
    *
@@ -8679,13 +8723,33 @@ function ProviderPanel({
         //   旧写法 `if (!pollRes?.done) return;` 在 `done:false` 时把 `error`
         //   整体丢掉 —— 这正是「登录失败对用户完全不可见」的根因 1。
         //   判据刻意**不写进 `done:true` 分支**：对 `done` 的取值保持不敏感。
+        /**
+         * ⚠️ 这个字面判据是 `login-poll-terminal-failure.spec.ts` 的锚点
+         *（「先判 success 再判 done」「失败分支必须有 setError」「判据只能有一处」）。
+         * 分类细节（判重 vs 普通失败）在 {@link loginPollFailureOutcome} 里，别把它
+         * 挪到这里外面 —— 那会让三条守卫同时失去锚点。
+         */
         if (pollRes?.success === false) {
           if (loginWindow && !loginWindow.closed) loginWindow.close();
           setLoginUrlForManual(null);
           setLoginManualMode(false);
           setManualCallback(null);
-          setError(pollRes.error || '登录失败（宿主未给出原因），请重新点击「+ 新建账号」。');
-          setPhase('error');
+          const pollOutcome = loginPollFailureOutcome(pollRes);
+          /**
+           * ★★ 判重命中 ⇒ **弹窗提示 + 保持账号列表原样**（2026-12-12 用户报障）。
+           *
+           * ⚠️ **绝不能**走 `setError` + `setPhase('error')`：那是面板级错误态，
+           *    会把整块账号列表换成「错误 + 重新读取」，用户以为全部凭据都坏了
+           *    （用户截图原话：「不应该这样提示…容易让人以为全部凭据都坏了」）。
+           */
+          if (pollOutcome.kind === 'duplicate') {
+            setLoginDuplicateNotice(pollOutcome.message);
+            /** 占位条目已被宿主删掉 ⇒ 补读一次列表，让卡片与宿主一致。 */
+            void loadAccounts();
+          } else {
+            setError(pollOutcome.message);
+            setPhase('error');
+          }
           stopPoll();
           if (onSettled) onSettled();
           return;
@@ -10276,6 +10340,40 @@ function ProviderPanel({
                 // 提交顺序期间禁用拖拽，避免并发提交互相覆盖。
                 drag: reordering ? { enabled: false } : dragPropsFor(account, index),
               }))),
+    /**
+     * ★★★ **「该账号已存在」弹窗**（2026-12-12 用户报障）。
+     *
+     * 与其它覆盖层同样以 `fixed` 定位浮在面板之上，**不挤占账号池版面**。
+     *
+     * ⚠️ 之所以必须是弹窗而不是面板错误态：那条路会把整块账号列表换成
+     *    「错误 + 重新读取」，用户以为**全部凭据都坏了**。判重只是「你已经有
+     *    这个账号了」，不该让任何已有卡片消失。
+     */
+    loginDuplicateNotice === null
+      ? null
+      : React.createElement('div', {
+          className: 'dim-jh-modalOverlay',
+          onClick: (event) => {
+            if (event.target === event.currentTarget) setLoginDuplicateNotice(null);
+          },
+        },
+        React.createElement('div', {
+          className: 'dim-jh-modal',
+          role: 'dialog',
+          'aria-modal': 'true',
+          'aria-label': '账号已存在',
+        },
+          React.createElement('div', { className: 'dim-jh-modalHead' },
+            React.createElement('div', { className: 'dim-jh-modalTitle' },
+              React.createElement('strong', null, '账号已存在'))),
+          React.createElement('div', { className: 'dim-jh-modalBody' },
+            React.createElement('p', { className: 'dim-jh-modalHint' }, loginDuplicateNotice)),
+          React.createElement('div', { className: 'dim-jh-modalBody' },
+            React.createElement('button', {
+              className: 'dim-jh-btn',
+              'data-kind': 'primary',
+              onClick: () => setLoginDuplicateNotice(null),
+            }, '知道了')))),
     // 模型列表以 modal 渲染：它是覆盖层，放在账号区之后只是组件树的书写顺序，
     // 实际靠 fixed 定位浮在整个面板之上，不再挤占账号池的版面。
     showModels

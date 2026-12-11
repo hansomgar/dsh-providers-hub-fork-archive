@@ -679,6 +679,14 @@ export interface RpcPollLoginResponse {
   done: boolean
   success?: boolean
   error?: string
+  /**
+   * ★ **判重命中**（本次登录的账号已在池中，故未保存；2026-12-12）。
+   *
+   * 为什么要单独一个标记而不是只靠 `error` 文案：客户端对「登录失败」的默认处理是
+   * 把**整块账号列表**切到错误态（`phase='error'` + 「重新读取」按钮）—— 那会让用户
+   * 以为**全部凭据都坏了**。判重命中不是故障，必须走**弹窗**且保持列表不变。
+   */
+  duplicate?: boolean
 }
 
 /**
