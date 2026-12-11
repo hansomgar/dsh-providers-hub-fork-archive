@@ -347,3 +347,53 @@ block-start(index, blockType:'tool-call')
 ```
 
 
+
+---
+
+## 登录判重：命中即「不保存」（2026-12-12）
+
+### 缺陷
+
+`account.create` 开头的 `id` / `refName` 由 `shortId()` **随机**生成（`crypto.getRandomValues`），
+而本家的设备码登录分支直接用这个随机 id 建占位条目、登录成功后只回填昵称/有效期 ——
+**从不检查池里是否已有同一账号**。
+
+⇒ 同一个千问账号重复登录 N 次 = **N 张卡片 + N 份凭据**，全部指向同一个 `user_id`。
+而 `qwenworkIdentityOf` 取的是 **`access_token`**（每次重登都变）⇒ 限流记录、冷却、
+轮换把它们当成**不同账号** = 同一账号自相轮换（掉额度时「切号」毫无意义）。
+
+⚠️ 判重**不能只比 id**：本修复之前建的账号 id 是随机的 ⇒ 必须**逐个 resolve 凭据比对
+`user_id`**（与 monkeycode 的判重同型，`jet-hub-rpc.ts` 的 monkeycode 分支）。
+
+### 行为（用户决定）
+
+**判重命中 ⇒ 只提示、不保存**，旧账号与旧凭据原封不动。
+
+为什么不做「替换旧凭据」：替换**不可逆**，且 `~/.dsh/.credentials.yaml` 是 **dsh home 级、
+多 profile 共享** —— 一旦判据误判就会覆盖掉一个真实可用的账号。用户明确选择放弃替换。
+
+实现：
+
+| 位置 | 内容 |
+|---|---|
+| `findQwenworkDuplicateByUserId(resolve, accounts, userId, skipAccountId)` | 模块级导出（可单测）：跳过本次占位条目、空 `userId` 早退、JSON 损坏跳过、只认**字符串** `user_id` |
+| 登录成功分支 | 命中 ⇒ `recordLoginFailure(id, '该账号已存在…本次登录未保存…')` + `pool.removeAccount(id)`（顺带 unset 本次落盘的临时 ref 凭据），**不** `updateAccount` |
+| 前端 | 无需改动：`login.poll` 的失败终态契约 `{done:true, success:false, error}` 已有，弹窗直接显示那句原因 |
+
+⚠️ **不能用 `failLogin`**：此刻凭据**已落盘**（`startQwenworkDeviceLogin` 自己写的），
+`failLogin` 内的 `loginCredentialLanded` 会把这种情形判成「登录成功、只是记账失败」⇒
+**不会删号**，占位卡片就留下了。故这里直接 `recordLoginFailure` + `removeAccount`。
+
+⚠️ `credential.user_id` 缺失 ⇒ **无法判重**，按新账号保存并留一行 `warn`（不假装判过）。
+
+### 守卫
+
+- `tests/unit/qwenwork-login-dedupe.spec.ts` **10 条**
+- **变异 4/4 有牙**：不跳过自己的占位条目 / 比较写成 `!==` /
+  去掉空 `userId` 早退 / 把 `user_id` 强转字符串再比（数字也命中）
+- 全量 **16976 通过 / 0 失败**；`build:all` 成功
+
+### 未做（如实登记）
+
+已存在的**历史重复账号**不会被自动清理（本次只保证「以后不再新增」）。
+若要合并历史重复，需要另做「检测重复 + 手工合并」入口，本轮未做。

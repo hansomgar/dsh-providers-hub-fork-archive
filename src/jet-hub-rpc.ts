@@ -8474,12 +8474,58 @@ function registerJetHubEndpoints(
           })
           started.result.then(async (credential) => {
             const expiresAt = qwenworkCredentialExpiresAtMs(credential)
+            const nickname = credential.nickname !== undefined && credential.nickname.length > 0
+              ? credential.nickname
+              : credential.email !== undefined && credential.email.length > 0
+                ? credential.email
+                : id
+            /**
+             * ★★★ **登录判重：同一账号已在池中 ⇒ 本次登录一律不保存**（2026-12-12 用户决定）。
+             *
+             * ## 为什么需要
+             *
+             * `account.create` 的 id / ref 是 `shortId()` **随机**生成的 ⇒ 同一账号重复登录
+             * 每次都会造出一张新卡片 + 一份新凭据，全指向同一个 `user_id`。而本家身份串取
+             * `access_token`（每次重登都变）⇒ 限流/轮换把它们当成不同账号 = **同一账号自相轮换**。
+             *
+             * ## 为什么是「不保存」而不是「替换旧凭据」
+             *
+             * 替换不可逆且影响 `~/.dsh/.credentials.yaml`（dsh home 级、多 profile 共享），
+             * 一旦判据误判就会覆盖掉一个真实可用的账号。用户明确选择：**只提示、不保存**。
+             *
+             * ⚠️ `credential.user_id` 缺失时**无法判重** ⇒ 按新账号保存，并留一行 warn
+             *    （不能假装判过，否则「为什么又多了张卡」无从解释）。
+             * ⚠️ 顺序：先记终态失败、再删占位。`failLogin` 不能用 —— 凭据此时**已落盘**
+             *    （`startQwenworkDeviceLogin` 自己写的），`failLogin` 的 `loginCredentialLanded`
+             *    会把这种情形判成「登录成功、只是记账失败」⇒ 不删号。
+             */
+            const userId = typeof credential.user_id === 'string' ? credential.user_id.trim() : ''
+            if (userId === '') {
+              ctx.logger.warn(
+                `[jet-hub] ${id} 登录成功但 token 里没有 user_id，无法判重（按新账号保存）`,
+              )
+            } else {
+              const duplicate = await findQwenworkDuplicateByUserId(
+                (ref) => ctx.credentials.resolve(ref),
+                pool.listAccountsByProvider(QWENWORK_INTL.id),
+                userId,
+                id,
+              )
+              if (duplicate !== undefined) {
+                ctx.logger.info(
+                  `[jet-hub] qwenworkintl 登录判重命中：${duplicate.id} 已有同一账号`
+                  + `（user_id ${userId.slice(0, 8)}…）⇒ 本次登录不保存，占位 ${id} 已移除`,
+                )
+                recordLoginFailure(
+                  id,
+                  new Error('该账号已存在（同一账号已在账号池中），本次登录未保存。请直接使用已有账号。'),
+                )
+                await pool.removeAccount(id)
+                return
+              }
+            }
             await pool.updateAccount(id, {
-              nickname: credential.nickname !== undefined && credential.nickname.length > 0
-                ? credential.nickname
-                : credential.email !== undefined && credential.email.length > 0
-                  ? credential.email
-                  : id,
+              nickname,
               // ⚠️ 缺省时**不写**（卡片如实显示「未知」，不编造）。
               ...expiresAt === undefined ? {} : { expiresAt },
             })
@@ -14943,3 +14989,60 @@ function reply(rpcId: string, result: unknown): Response {
 }
 
 
+
+/**
+ * ★★★ **千问国际站的登录判重**（2026-12-12 用户要求：判重命中 ⇒ 只提示、不保存）。
+ *
+ * ## 缺陷
+ *
+ * `account.create` 的 `id` / `refName` 在函数开头用 `shortId()` **随机**生成，
+ * 而 qwenworkintl 的设备码登录分支直接用这个随机 id 建占位条目、登录成功后
+ * 只回填昵称 / 有效期 —— **从不检查池里是否已有同一账号**。
+ * ⇒ 同一千问账号重复登录 N 次 = N 张卡片、N 份凭据，全指向同一个 `user_id`。
+ * 而 `qwenworkIdentityOf` 取 `access_token`（每次重登都变）⇒ 限流 / 轮换把它们
+ * 当成不同账号，等于**同一个账号在自相轮换**。
+ *
+ * ## 判据必须是「读凭据里的 user_id」而不是「比 id」
+ *
+ * 本修复之前建的账号 id 是**随机**的 ⇒ 只比 `qwenworkSlotNamesOf(userId)` 算出的
+ * 稳定 id 会漏判。故逐个 resolve 凭据比对 `user_id`（与 monkeycode 的判重同型）。
+ *
+ * ## 为什么要可注入凭据读取器
+ *
+ * 判据必须能单测（真 `ctx.credentials` 会碰真 YAML、真凭据）。故把「读凭据」抽成
+ * 参数，纯函数部分只负责比对。
+ *
+ * @param resolveCredential - 凭据读取器（`ctx.credentials.resolve`）。
+ * @param accounts - 本 provider 的账号条目（调用方传 `pool.listAccountsByProvider`）。
+ * @param userId - 本次登录拿到的 `user_id`。
+ * @param skipAccountId - 本次登录刚建的占位条目 id（必须跳过，否则自己命中自己）。
+ * @returns 命中的既有账号；`undefined` = 池里没有同 `user_id` 的账号。
+ */
+export async function findQwenworkDuplicateByUserId(
+  resolveCredential: (ref: CredentialRef) => Promise<{ value: string } | undefined>,
+  accounts: readonly { id: string; nickname: string; credentialRef: string }[],
+  userId: string,
+  skipAccountId: string,
+): Promise<{ id: string; nickname: string; credentialRef: string } | undefined> {
+  const wanted = userId.trim()
+  if (wanted === '') return undefined
+  for (const entry of accounts) {
+    if (entry.id === skipAccountId) continue
+    const raw = await resolveCredential(credentialRef(entry.credentialRef))
+    if (raw === undefined) continue
+    /** ⚠️ `resolve()` 返回 `{ value }` 包装，不是裸字符串（踩过）。 */
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(raw.value)
+    } catch {
+      // 凭据损坏：跳过。**不**据此判「不是同一账号」以外的任何结论。
+      continue
+    }
+    if (typeof parsed !== 'object' || parsed === null) continue
+    const otherUserId = (parsed as { user_id?: unknown }).user_id
+    if (typeof otherUserId === 'string' && otherUserId === wanted) {
+      return { id: entry.id, nickname: entry.nickname, credentialRef: entry.credentialRef }
+    }
+  }
+  return undefined
+}
