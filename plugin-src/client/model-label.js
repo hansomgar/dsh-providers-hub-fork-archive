@@ -48,6 +48,8 @@
 
 import * as React from 'react';
 
+import { modelHoverText } from './model-info-format.js';
+
 import { selectPromotionAt } from '../../src/model-promotions.js';
 import {
   promotionTooltip,
@@ -110,6 +112,79 @@ let candidatesSnapshot = null;
 let candidatesAt = 0;
 /** 单飞闸门：一次取数没结束就不再发第二次。 */
 let candidatesInflight = null;
+
+/**
+ * provider → { at, byModel: id → contextWindow }（`model.list` 兜底缓存）。
+ *
+ * ## 为什么必须兜底
+ *
+ * 宿主 `buildModelCatalog` 只把 `id/name/description/reasoning/badge` 交给
+ * 选择器（实测 `dsh-api-session-controller` 的映射），**会丢掉**适配器附加的
+ * `contextWindow` ⇒ `props.model.contextWindow` 在生产里通常拿不到。
+ * 而插件自己的 `model.list` 已透传该字段（同一份适配器目录）⇒ 按 provider
+ * 取一次并缓存即可，不逐行发请求。
+ *
+ * ⚠️ 宿主在菜单加载时已经对**所有 provider** 调过 `listModels()`（它的目录
+ * 就是这么做出来的）⇒ 这里再取一次是**内存命中**，不会重新打上游。
+ */
+const CONTEXTS_CACHE_MS = 5 * 60_000;
+const contextsByProvider = new Map();
+const contextsInflight = new Map();
+
+/**
+ * 取某 provider 的 id → contextWindow 表（缓存 + 单飞）。
+ *
+ * 失败时保留上一次成功值，不把「取不到」写成 0/未知以外的猜测。
+ */
+async function loadContexts(rpcCall, providerId) {
+  if (typeof providerId !== 'string' || providerId.length === 0) return undefined;
+  const cached = contextsByProvider.get(providerId);
+  if (cached !== undefined && Date.now() - cached.at < CONTEXTS_CACHE_MS) return cached.byModel;
+  if (contextsInflight.has(providerId)) return contextsInflight.get(providerId);
+  const run = (async () => {
+    try {
+      const value = await rpcCall('model.list', { provider: providerId });
+      const list = value !== null && typeof value === 'object' && Array.isArray(value.models) ? value.models : [];
+      const byModel = {};
+      for (const model of list) {
+        if (model === null || typeof model !== 'object') continue;
+        const id = typeof model.id === 'string' ? model.id : '';
+        if (id.length === 0) continue;
+        if (typeof model.contextWindow !== 'number' || !Number.isFinite(model.contextWindow) || model.contextWindow <= 0) continue;
+        byModel[id] = model.contextWindow;
+      }
+      contextsByProvider.set(providerId, { at: Date.now(), byModel });
+      // 取数完成后叫醒已挂载的行（否则首屏永远显示「未知」）。
+      notify();
+      return byModel;
+    } catch {
+      return cached?.byModel;
+    } finally {
+      contextsInflight.delete(providerId);
+    }
+  })();
+  contextsInflight.set(providerId, run);
+  return run;
+}
+
+/** 单测/诊断用：清掉上下文缓存。 */
+export function resetModelLabelContexts() {
+  contextsByProvider.clear();
+  contextsInflight.clear();
+}
+
+/** 某一行此刻能拿到的窗口值（宿主字段优先，其次兜底缓存）。 */
+function contextWindowOf(model, providerId) {
+  if (model !== null && typeof model === 'object'
+    && typeof model.contextWindow === 'number' && Number.isFinite(model.contextWindow) && model.contextWindow > 0) {
+    return model.contextWindow;
+  }
+  const byModel = contextsByProvider.get(providerId)?.byModel;
+  const id = model !== null && typeof model === 'object' ? model.id : undefined;
+  return typeof id === 'string' && byModel !== null && typeof byModel === 'object'
+    ? byModel[id]
+    : undefined;
+}
 /**
  * 注册时绑定的取数出口。
  *
@@ -261,6 +336,21 @@ export function ModelLabel(props) {
   const providerId = provider !== null && typeof provider === 'object' ? String(provider.id ?? '') : '';
   const modelId = model !== null && typeof model === 'object' ? model.id : undefined;
 
+  /**
+   * 兜底取该 provider 的上下文窗口（宿主目录会丢弃 `contextWindow`，见
+   * `loadContexts` 的注释）。取数完成后 `notify()` ⇒ 已挂载行自动重渲染。
+   */
+  React.useEffect(() => {
+    if (typeof rpcCall === 'function' && providerId.length > 0) void loadContexts(rpcCall, providerId);
+  }, [rpcCall, providerId]);
+
+  /** 名字悬停：模型名（含 id）+ 最大上下文。徽标 chip 自己的 title 不受影响。 */
+  const nameTitle = modelHoverText({
+    name: model !== null && typeof model === 'object' ? model.name : undefined,
+    id: modelId,
+    contextWindow: contextWindowOf(model, providerId),
+  });
+
   // 腿 1：本插件有候选 ⇒ 按此刻挑一枚，画 chip + 长悬停。
   const rows = candidatesSnapshot !== null && typeof candidatesSnapshot === 'object'
     ? candidatesSnapshot[providerId]
@@ -309,7 +399,7 @@ export function ModelLabel(props) {
      */
     const accent = promotionAccent(selected);
     return React.createElement('span', { className: 'dim-jh-modelLabel' }, ...orderBadgeParts(props.placement,
-      React.createElement('span', { className: 'dim-jh-modelLabelName' }, String(model.name ?? '')),
+      React.createElement('span', { className: 'dim-jh-modelLabelName', title: nameTitle }, String(model.name ?? '')),
       React.createElement('span', {
         className: 'dim-jh-modelPromoChip',
         'data-tone': hostBadgeToneOf(promotionTone(selected)),
@@ -324,7 +414,15 @@ export function ModelLabel(props) {
   const hostText = badge === null || typeof badge !== 'object'
     ? undefined
     : resolveHostBadgeText(badge.text);
-  if (hostText === undefined) return React.createElement('span', null, String(model.name ?? ''));
+  if (hostText === undefined) {
+    /**
+     * 没有徽标的普通行（绝大多数）：宿主回落路径。
+     * ⚠️ 这里**也必须**给名字挂 title —— 否则只有带徽标的行能悬停，
+     * 用户看到的正是「有的模型有提示、有的没有」的分裂。
+     */
+    return React.createElement('span', { title: nameTitle },
+      React.createElement('span', { className: 'dim-jh-modelLabelName', title: nameTitle }, String(model.name ?? '')));
+  }
   /**
    * ★ **腿 2 也要 accent**（2026-12-08）：这里只有宿主给的 `badge.text`，
    * 没有候选对象 ⇒ 用**文案**入口（`accentByLabelText`），与腿 1 共用同一张表。
@@ -334,7 +432,7 @@ export function ModelLabel(props) {
    */
   const hostAccent = accentByLabelText(hostText);
   return React.createElement('span', { className: 'dim-jh-modelLabel' }, ...orderBadgeParts(props.placement,
-    React.createElement('span', { className: 'dim-jh-modelLabelName' }, String(model.name ?? '')),
+    React.createElement('span', { className: 'dim-jh-modelLabelName', title: nameTitle }, String(model.name ?? '')),
     React.createElement('span', {
       className: 'dim-jh-modelPromoChip',
       'data-tone': hostBadgeToneOf(badge.tone),

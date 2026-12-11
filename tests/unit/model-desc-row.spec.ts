@@ -94,8 +94,10 @@ describe('模型行 · 模型介绍（第二行 + 完整描述进 title）', () 
     expect(textsOf(descs[0]!)).toBe(DESC)
     // 行内会被 ellipsis 截断 ⇒ 完整描述必须在 title 里能看到。
     expect(descs[0]!.props.title).toBe(DESC)
-    // 行本身的 title 让给介绍（不再是裸 id）。
-    expect(row.props.title).toBe(DESC)
+    // 行本身的 title 现在同时给出「名字（id）+ 最大上下文 + 完整介绍」。
+    expect(String(row.props.title)).toContain(DESC)
+    expect(String(row.props.title)).toContain(BASE.id)
+    expect(String(row.props.title)).toContain('最大上下文：未知')
   })
 
   it('★★ 第二行必须排在 name / id **之后**（不能把模型名顶到第二行）', async () => {
@@ -115,7 +117,7 @@ describe('模型行 · 模型介绍（第二行 + 完整描述进 title）', () 
     expect(order.indexOf('dim-jh-modelDesc')).toBe(order.length - 1)
   })
 
-  it('★★ 没有介绍 ⇒ 不渲染第二行，行 title 回落到 id（旧布局逐字节不变）', async () => {
+  it('★★ 没有介绍 ⇒ 不渲染第二行，行 title 仍带 id 与上下文提示', async () => {
     for (const model of [
       { ...BASE },
       { ...BASE, description: '' },
@@ -146,7 +148,8 @@ describe('模型行 · 模型介绍（第二行 + 完整描述进 title）', () 
       const row = await renderRow(model)
       expect(byClass(row, 'dim-jh-modelDesc'), `description=${JSON.stringify(model.description)} 不许画第二行`)
         .toHaveLength(0)
-      expect(row.props.title, '没有介绍时 title 必须仍是 id').toBe(BASE.id)
+      expect(String(row.props.title), '没有介绍时 title 仍必须带 id').toContain(BASE.id)
+        expect(String(row.props.title), '上下文未知也要显式说明').toContain('最大上下文：未知')
       // 换行的开关也必须保持关闭（否则别的行会继承到 wrap）。
       expect(byClass(row, 'dim-jh-modelInfo')[0]!.props['data-desc']).toBe('false')
     }

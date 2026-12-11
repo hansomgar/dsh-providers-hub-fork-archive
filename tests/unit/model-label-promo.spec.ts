@@ -279,8 +279,10 @@ describe('自家渠道绝不回落到目录缓存里的徽标（issue #101 的�
       rpcCall: countingRpc(),
     }) as unknown as Node
     expect(findAll(root, 'dim-jh-modelPromoChip')).toHaveLength(0)
-    // 名字照画，只是不带徽标。
-    expect(root.children.join('')).toContain('Hy4 flash')
+    // 名字照画，只是不带徽标（名字现在包在 `dim-jh-modelLabelName` 里并带 title）。
+    const nameNode = findAll(root, 'dim-jh-modelLabelName')[0]
+    expect(nameNode, '名字节点必须存在').toBeTruthy()
+    expect(nameNode!.children.join('')).toContain('Hy4 flash')
   })
 
   it('★★ 反向对照：同一枚 badge 在**外来**渠道上必须画出来', async () => {
@@ -399,7 +401,7 @@ describe('ModelLabel：外来渠道的行必须保住宿主徽标（腿 2）', (
     expect(kids[1]!.props?.className).toBe('dim-jh-modelPromoChip')
   })
 
-  it('★★ 无 badge 的行 = 裸名字，且不写 title', async () => {
+  it('★★ 无 badge 的行 = 名字 + 悬停（名字与上下文），不画 chip', async () => {
     const m = await registerWith({})
     created.length = 0
     const root = m.ModelLabel({
@@ -409,8 +411,13 @@ describe('ModelLabel：外来渠道的行必须保住宿主徽标（腿 2）', (
       rpcCall: countingRpc(),
     }) as unknown as Node
     expect(findAll(root, 'dim-jh-modelPromoChip')).toHaveLength(0)
-    expect(root.children.join('')).toBe('Plain Model')
-    expect((root as Node).props.title).toBeUndefined()
+    const nameNode = findAll(root, 'dim-jh-modelLabelName')[0]
+    expect(nameNode, '名字节点必须存在').toBeTruthy()
+    expect(nameNode!.children.join('')).toBe('Plain Model')
+    // 新需求：即使没有 badge，名字也要有「名字 + id + 最大上下文」悬停。
+    expect(String(nameNode!.props.title)).toContain('Plain Model')
+    expect(String(nameNode!.props.title)).toContain('a')
+    expect(String(nameNode!.props.title)).toContain('最大上下文')
   })
 
   it('★★★ badge.text 形状畸形（null / 数组）⇒ 不抛、落裸名字', async () => {

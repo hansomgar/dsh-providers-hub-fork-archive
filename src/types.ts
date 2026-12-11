@@ -1664,6 +1664,13 @@ export interface RpcModelListEntry {
    * 它不代表我们能推断活动时间（时间窗口得看 `billing_discounts` 那类字段）。
    */
   description?: string
+  /**
+   * 最大输入上下文（token）。适配器在目录条目上附加的窗口值。
+   *
+   * ⚠️ 缺失 = 该条目录没带窗口（例如被关闭/已下架的模型不在
+   * `llm.listModels()` 的过滤结果里），客户端显示「未知」，**不写 0**。
+   */
+  contextWindow?: number
   /** true = 已关闭（不出现在对话框的模型选择里）。 */
   disabled: boolean
   /**

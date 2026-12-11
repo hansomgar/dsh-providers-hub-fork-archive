@@ -11473,6 +11473,8 @@ function registerJetHubEndpoints(
           id: string
           name: string
           description?: string
+          /** 适配器附加在 LlmModelInfo 上的窗口值（宿主契约外字段）。 */
+          contextWindow?: number
           /**
            * ★ 徽标（2026-12-03）。`llm.listModels()` 返回的条目本就带它
            * （`LlmModelInfo.badge`，宿主类型里有），这里补进局部类型标注
@@ -11489,6 +11491,21 @@ function registerJetHubEndpoints(
         } catch (error) {
           const reason = error instanceof Error ? error.message : String(error)
           return { ok: false, error: { code: 'bad-request', message: `读取模型列表失败：${reason}` } }
+        }
+        /**
+         * 上下文窗口索引：`llm.listModels()` 的条目由适配器附加了
+         * `contextWindow`（宿主 `LlmModelInfo` 契约外），这里按 id 建表，
+         * 供设置页每一行透传（模型弹窗悬停要用它）。
+         *
+         * ⚠️ 只收正有限值：0 / NaN / 负数一律当「未声明」，客户端显示未知。
+         * ⚠️ `listModels()` 已过滤黑名单 ⇒ 被关闭的模型不在表里，窗口未知；
+         * 设置页目录用的是未过滤的 `listAllModels()`，两者按 id 连接。
+         */
+        const contextWindowById = new Map<string, number>()
+        for (const model of models) {
+          if (typeof model.id !== 'string' || model.id.length === 0) continue
+          if (typeof model.contextWindow !== 'number' || !Number.isFinite(model.contextWindow) || model.contextWindow <= 0) continue
+          contextWindowById.set(model.id, model.contextWindow)
         }
         // 黑名单直接读账号池的进程内副本：开关写入后无需重建适配器，
         // 下一次 listModels 就会应用新的过滤结果。
@@ -11667,6 +11684,14 @@ function registerJetHubEndpoints(
               //    只能靠 `listModels()` 的条目，而它同样带 `description`
               //    （见 `model-catalog.ts` 的 `toModelInfo`）。
               ...model.description === undefined ? {} : { description: model.description },
+              /**
+               * 最大上下文（token）：悬停提示用。
+               * ⚠️ 本分支直接来自 `listModels()`，适配器已附加 `contextWindow`；
+               * 非正/非有限值视为未声明（不写 0）。
+               */
+              ...(typeof model.contextWindow === 'number' && Number.isFinite(model.contextWindow) && model.contextWindow > 0
+                ? { contextWindow: model.contextWindow }
+                : {}),
               // ★ 徽标同样原样透传（2026-12-03，缺失不落键 —— 「此刻没有徽标」）。
               ...model.badge === undefined ? {} : { badge: model.badge },
             })),
@@ -11730,6 +11755,8 @@ function registerJetHubEndpoints(
             //    缺失时不落键 ⇒ 客户端保持旧布局（不画空的第二行）。
             //    ⚠️ 文案不改写，也不据它推断活动（见 `types.ts` 的字段注释）。
             ...model.description === undefined ? {} : { description: model.description },
+            /** 最大上下文（token）：悬停提示用；缺失 = 未知，不写 0。 */
+            ...(contextWindowById.has(model.id) ? { contextWindow: contextWindowById.get(model.id)! } : {}),
             // ★ **活动/限制徽标照实透传**（2026-12-03，全 provider 接入设置页）。
             //
             // 适配器在 `toCatalogEntry` 里已用 `promotionBadgeFor(...)` 现算过

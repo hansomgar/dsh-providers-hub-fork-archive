@@ -143,6 +143,7 @@ import {
   centerTotals,
   visibleCenterSections,
 } from './model-center.js';
+import { modelHoverText } from './model-info-format.js';
 // 聚合面板的判定与文案（单测环境没有 react ⇒ 必须抽成纯函数才能覆盖）。
 import {
   candidateKeyOf,
@@ -3260,7 +3261,13 @@ function ModelToggle({ provider, model, busy, onToggle, onRestore }) {
     'data-dead': dead ? 'true' : 'false',
     // 有介绍时 title 让给**介绍全文**（行内会 ellipsis，悬停是唯一能看全的地方）；
     // 没有介绍时保持旧行为（显示 id）。已下架的提示优先，不能被子介绍顶掉。
-    title: dead ? `${model.id}（上游已下架，点击「重新显示」可恢复）` : (description ?? model.id),
+    title: modelHoverText({
+      name: model.name,
+      id: model.id,
+      contextWindow: model.contextWindow,
+      description,
+      dead,
+    }),
   },
     // ⚠️ 供应商图标放在**行首**（与左栏供应商列表同一视觉语言，用户 2026-10-26
     //    要求：「给所有页面供应商和模型左侧 + 供应商图标」）。
