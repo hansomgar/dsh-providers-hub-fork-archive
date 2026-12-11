@@ -3,6 +3,7 @@ import {
   transformToRawChatBody,
   traeRawChatHeaders,
   parseTraeModelList,
+  deriveRawSessionId,
   TRAE_RAW_CHAT_PATH,
   TRAE_RAW_CHAT_FALLBACK_PATH,
   type TraeCredential,
@@ -139,5 +140,34 @@ describe('目录解析 · configSource / rawModelName', () => {
     })
     expect(models[0].configSource).toBe(3)
     expect(models[0].rawModelName).toBe('glm-5.3-flash')
+  })
+})
+
+describe('deriveRawSessionId · 稳定 session_id', () => {
+  it('同一 dshSessionId 派生同一个 id（跨账号共享也稳定）', () => {
+    expect(deriveRawSessionId('sess-1')).toBe(deriveRawSessionId('sess-1'))
+  })
+  it('不同 dshSessionId 派生不同 id', () => {
+    expect(deriveRawSessionId('sess-1')).not.toBe(deriveRawSessionId('sess-2'))
+  })
+  it('返回 uuid v4 形状', () => {
+    expect(deriveRawSessionId('sess-abc')).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+  })
+  it('空/undefined 回退每请求新 uuid（不固定）', () => {
+    const a = deriveRawSessionId(undefined)
+    const b = deriveRawSessionId('')
+    expect(a).not.toBe(b)
+    expect(a).toMatch(/^[0-9a-f-]{36}$/)
+  })
+  it('transformToRawChatBody 用传入的稳定 sessionId', () => {
+    const sid = deriveRawSessionId('sess-fixed')
+    const body = transformToRawChatBody({ model: 'x', messages: [] }, { configName: 'DeepSeek-V4-Flash' }, undefined, sid)
+    expect(body.session_id).toBe(sid)
+    expect(body.conversation_id).toBe(sid)
+  })
+  it('不传 sessionId 时回退每请求新 uuid', () => {
+    const a = transformToRawChatBody({ model: 'x', messages: [] }, { configName: 'DeepSeek-V4-Flash' })
+    const b = transformToRawChatBody({ model: 'x', messages: [] }, { configName: 'DeepSeek-V4-Flash' })
+    expect(a.session_id).not.toBe(b.session_id)
   })
 })

@@ -41,6 +41,7 @@ import {
   traeUsageFromTokenUsage,
   transformToSOLOBody,
   transformToRawChatBody,
+  deriveRawSessionId,
   TRAE_RAW_CHAT_PATH,
   type TraeCredential,
   type TraeReasoningConfig,
@@ -1586,6 +1587,8 @@ export class TraeAdapter extends LlmAdapter {
         configSource: rawMeta?.configSource,
       },
       rawEffort,
+      // session_id：按 DSH 会话固定（跨账号共享，缓存按内容、换号不丢），让 get_session_usage 能归并。
+      deriveRawSessionId(options.sessionId),
     )
 
     const body = JSON.stringify(bodyObj)

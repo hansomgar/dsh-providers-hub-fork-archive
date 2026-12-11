@@ -2075,15 +2075,18 @@ export function transformToRawChatBody(
   openaiBody: Record<string, unknown>,
   meta: { configName: string; rawModelName?: string; configSource?: number },
   reasoningEffort?: string,
+  sessionId?: string,
 ): Record<string, unknown> {
-  const sessionId = randomUUID()
+  // session_id：优先用调用方按「账号+DSH会话」派生的稳定 id（见 deriveRawSessionId）；
+  // 缺省回退每请求新 uuid（无会话上下文时）。
+  const sid = sessionId !== undefined && sessionId.length > 0 ? sessionId : randomUUID()
   const body: Record<string, unknown> = {
     config_name: meta.configName,
     model_name: meta.rawModelName !== undefined && meta.rawModelName.length > 0
       ? meta.rawModelName
       : `${meta.configName}__dev`,
-    conversation_id: sessionId,
-    session_id: sessionId,
+    conversation_id: sid,
+    session_id: sid,
     stream: true,
     config_source: meta.configSource ?? 1,
   }
@@ -2120,6 +2123,33 @@ export function transformToRawChatBody(
   }
 
   return body
+}
+
+/**
+ * 派生 **llm_raw_chat 的稳定 session_id**（2026-12-11）。
+ *
+ * = sha256(`trae-raw|{dshSessionId}`) 的前 16 字节，整成 uuid v4 形状。
+ *
+ * 为什么固定 session_id（对齐 magpie `conversationID` 的实测注释）：
+ * 「Trae 按 session 计会话；每请求一个新 session 会被算成一个个独立会话，一次用户发送
+ * 里的多步工具往返在用量明细里碎成多个无标题会话」。固定 id 才能把一次会话的多次请求
+ * 在 `get_session_usage` 里**归并**出整体用量/缓存命中率。
+ *
+ * ⚠️ **不含账号 uid（跨账号共享）**：实测前缀缓存**按内容、跨账号共享**（换账号换 id 照样命中，
+ * 见 2026-12-11 缓存实验），且 llm_raw_chat 无状态、全量重发 messages、不依赖服务端会话历史，
+ * 所以同一 DSH 会话在账号循环换号时用同一 id 不会串话，还能把多账号的用量**统一归并**。
+ *
+ * @param dshSessionId DSH 会话 id（options.sessionId）
+ * @returns 稳定 uuid；无 dshSessionId 时回退每请求新 uuid（无法归并的场景）
+ */
+export function deriveRawSessionId(dshSessionId: string | undefined): string {
+  if (dshSessionId === undefined || dshSessionId.length === 0) return randomUUID()
+  const hash = createHash('sha256').update(`trae-raw|${dshSessionId}`, 'utf8').digest()
+  const bytes = Buffer.from(hash.subarray(0, 16))
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80
+  const hex = bytes.toString('hex')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
 }
 
 /**
