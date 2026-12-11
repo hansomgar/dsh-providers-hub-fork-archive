@@ -798,14 +798,14 @@ describe('TRAE 适配器 · stream 请求构造', () => {
 
   // ── 推理强度下发 ──
 
-  it('reasoningEffort 透传为上游的 reasoning_effort（SOLO 字段名）', async () => {
+  it('reasoningEffort 映射为 SOLO 的 xhigh（extra_high 不被识别）', async () => {
     const { adapter, fetcher } = makeAdapter({
       responses: [sseResponse(soloSse(['done', { finish_reason: 'stop' }]))],
     })
     await collect(adapter, { ...BASIC_OPTIONS, reasoningEffort: 'extra_high' } as GenerateOptions)
 
     const body = JSON.parse((fetcher.mock.calls[0] as [string, { body: string }])[1].body)
-    expect(body.reasoning_effort).toBe('extra_high')
+    expect(body.reasoning_effort).toBe('xhigh')
   })
 
   it('未指定 reasoningEffort 时不发该字段（不编造默认档）', async () => {

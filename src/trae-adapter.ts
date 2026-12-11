@@ -1604,6 +1604,13 @@ export class TraeAdapter extends LlmAdapter {
     if (rawMeta?.rawModelName !== undefined && rawMeta.rawModelName.length > 0) {
       bodyObj.model_name = rawMeta.rawModelName
     }
+    // ⚠️ SOLO 思考档值名对齐 magpie LEVELS（2026-12-12 实测）：extra_high 不被识别（降级），
+    // xhigh 才是最高档（思考量更大）。把 DSH 的 extra_high 映射为 SOLO 的 xhigh。
+    if (typeof bodyObj.reasoning_effort === 'string') {
+      const map: Record<string, string> = { light: 'low', low: 'low', medium: 'medium', high: 'high', extra_high: 'xhigh', max: 'max' }
+      const mapped = map[bodyObj.reasoning_effort]
+      if (mapped !== undefined) bodyObj.reasoning_effort = mapped
+    }
 
     const body = JSON.stringify(bodyObj)
 
