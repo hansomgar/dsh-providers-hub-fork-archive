@@ -1595,9 +1595,12 @@ export class TraeAdapter extends LlmAdapter {
     // llm_utils_chat 4/4 全 200 不触发 ⇒ 回退到 magpie 同款的 SOLO 端点。
     const rawMeta = this.remoteMeta.get(options.model)
     const bodyObj = transformToSOLOBody(openaiBody, rawMeta?.id ?? options.model, this.channelFor(options.model))
-    // magpie chatBody 必备字段：request_id(每次新) / session_id(会话固定) / model_name(__dev 变体)。
+    // magpie chatBody 必备字段：request_id(每次新) / session_id(每次新) / model_name(__dev 变体)。
+    // ⚠️ session_id 不再按 DSH 会话固定（2026-12-12 定案）：服务端把 session 的首模型粘住，
+    // 固定 session_id 会复用「修复前以 Auto 创建的旧 session」⇒ 全程 Auto ⇒ 提前停。
+    // 改回每次请求新 uuid，让每个请求都以当前模型(DeepSeek-V4.1-Flash)新建 session。
     bodyObj.request_id = randomUUID()
-    bodyObj.session_id = deriveRawSessionId(options.sessionId)
+    bodyObj.session_id = randomUUID()
     if (rawMeta?.rawModelName !== undefined && rawMeta.rawModelName.length > 0) {
       bodyObj.model_name = rawMeta.rawModelName
     }
