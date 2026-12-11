@@ -1814,6 +1814,15 @@ bootConfig.ws.trae.normal    = wss://trae-ws-cn.mchost.guru/custom_model   ← �
 
 ## ⚠️⚠️⚠️ 2026-12-11 终局：**上游已迁到「云端会话 Agent」协议，与 DSH 的 provider 模型不兼容**
 
+> ## 🛑🛑🛑 **本节「不能接成 provider」的结论已被推翻（2026-12-11 下午，见下方「十、IDE raw-v2  breakthrough」）**
+>
+> 本节对 **remote 会话端点**（`/api/remote/v1/chat_sessions`）的观察**仍然正确**：
+> 那个端点确实服务端持历史、不接受调用方 tools。**但我错在把它当成了唯一端点。**
+> 真正能接 DSH 的是 **IDE raw-v2 端点 `/api/ide/v2/llm_raw_chat`** —— 它支持
+> `messages` 全量历史 + 调用方 tools + 思考输出 + token/缓存命中率，**已实测 200 + 真实 tool_calls**。
+> 社区项目 `autumnsentiment/Trae2api-cn` 正是用这条端点做成 OpenAI 兼容反代的。
+> **先读「十、」节再决定要不要动 trae；本节六/九的「不能接」结论作废。**
+
 > 本节是 2026-12-10~11 一整轮逆向的**最终结论**，全部有实测报文支撑。
 > **先读这节再决定要不要动 trae** —— 上面那些「4011 是版本头/端点问题」的中间结论都已被本节取代。
 
@@ -2072,9 +2081,101 @@ User-Agent: {上面那个真实 UA}
 
 ### 九、结论与处置
 
+> 🛑 **本节「不要接成 provider」已作废** —— 见下方「十、IDE raw-v2 breakthrough」。
+> 下面保留原文仅作历史存档；**当前正确结论以「十、」为准**。
+
 - **4011 的真根因已修**（`5f4b14ea`）：设备头形状（15 位数字 / 64 hex）。这是本轮实打实的收获。
-- **不要把 trae 接成模型 provider**：协议语义不兼容（见六）。
-- 若要用 Trae 的能力，正确形态是**「云端任务执行器」工具/skill**（DSH 派活 → 云端干完 → 交回成品），
-  与 MuseWork 的定位相同；**不是**模型下拉框里的一项。
+- ~~**不要把 trae 接成模型 provider**：协议语义不兼容（见六）。~~ ← **已推翻**
+- ~~若要用 Trae 的能力，正确形态是「云端任务执行器」工具/skill。~~ ← **已推翻**（那是 remote 会话端点的定位，不是唯一形态）
 - 唯一未跑通的环节：**`createSession` 的精确 body**（回 500，需云沙箱/工作区参数）。
   拿法：在官方客户端**新建一个会话**，用上面第 1 处插桩即可抓到。
+
+---
+
+## ✅✅✅ 十、IDE raw-v2 breakthrough：**trae 能接成 DSH provider（2026-12-11 下午实测推翻「终局」）**
+
+> **触发**：用户让查上游/社区是否有人解决。查到 `autumnsentiment/Trae2api-cn`（130★/35 fork，
+> 2026-12-10 仍在更新）已做成 OpenAI 兼容反代，**支持调用方 tools + 思考强度 + 多账号**。
+> `git clone` 到 `.agents_temp/trae2api-src/Trae2api-cn` 读源码 + 真机复测，**彻底推翻「不能接」结论**。
+
+### ① 我错在哪（方法错误，不是协议不行）
+
+| 旧结论 | 真相 |
+|---|---|
+| 「caller tools 不被接受」 | 我测的是 **remote 会话端点**（它确实不行）+ **OpenAI 对象形 parameters**（被拒）。真正支持 tools 的是 **IDE raw-v2**，且 parameters 要**序列化字符串** |
+| 「历史注入不进去」 | 我往 remote 的 `content` 塞历史（被忽略）。IDE 模式历史走 **`messages` 数组**（native 形状），DSH 全量重发完全兼容 |
+| 「模型选择/思考强度不行」 | 模型字段要**从账号目录解析**（`config_name` + 带 `__dev` 的 `model_name`），不是公开名 |
+
+### ② 真正可用的端点与三模式分工（Trae2api-cn 架构）
+
+| 模式 | 端点 | 调用方 tools | 历史 |
+|---|---|---|---|
+| **ide** | `POST /api/ide/v2/llm_raw_chat` | ✅ **支持** | `messages` 数组 |
+| remote | `POST /api/remote/v1/chat_sessions` | ❌ 忽略 | 拍平进 `query` |
+| work | `create_agent_task` | ❌ 忽略 | system + tools |
+
+**自动路由**（`main.py` `_CALLER_TOOL_UNSAFE_MODES`）：请求带 tools/图片 ⇒ **强制改走 IDE 端点**。
+⇒ **DSH 该用 IDE raw-v2**，它语义与 OpenAI provider 完全兼容。
+
+### ③ 可用配方（真机 200 + 真实 tool_calls，证据 `.agents_temp/ide-tools-full.txt`）
+
+**模型字段必须从 `batch_get_detail_param` 目录解析**（chat_v3 通道）：
+- `config_name = "DeepSeek-V4-Flash"`（首字母大写）
+- `model_name = "DeepSeek-V4-Flash__dev"`（**带 `__dev` 后缀**）
+- 公开名 `deepseek-v4.1-flash` 直接填 ⇒ `4001`/`4023`
+
+**请求体**：
+```json
+{ "config_name":"DeepSeek-V4-Flash", "model_name":"DeepSeek-V4-Flash__dev",
+  "conversation_id":"<uuid>", "session_id":"<uuid>", "stream":true, "config_source":1,
+  "messages":[{"role":"user","content":[{"type":"text","text":"…"}]}],
+  "tools":[{"type":"function","function":{"name":"…","description":"…",
+            "parameters":"<JSON.stringify 后的字符串！>"}}],
+  "tool_choice":"auto" }
+```
+- `messages` native 形状：content 是 `[{type:"text",text}]`；assistant 带 `tool_calls:[{id,type,function:{name,arguments(串)}}]`；tool 结果 `role:"tool"+tool_call_id+name`
+- **tools.parameters 必须 `JSON.stringify`，去掉 `strict` 字段**（否则 4001）—— 这是我之前失败的直接原因
+
+**headers**（在 `traeSOLOHeaders` 基础上覆盖）：
+`X-Ide-Version/X-App-Version: 3.4.4`、`X-Ide-Version-Code/X-App-Version-Code: 20260212`、
+`X-Ide-Version-Type: stable`、`X-Plugin-Channel: desktop`、`X-App-Function/X-Ide-Function: chat_v3`、
+`X-App-Id: 6eefa01c-1036-4c7e-9ca5-d891f63bfcd8`、`X-Request-Id/X-Custom-Trace-Id/X-Flow-Traceparent`、
+`request-traffic-type: prod`、`Accept: text/event-stream`；**删 `X-Uid`**；设备头沿用官方形状。
+
+**网关/版本回退**：`trae-api-cn.mchost.guru` → `api5-normal.mchost.guru`；v2 → v1。
+（我之前 400 空 body 就是只试了一个网关一个版本 + body 不对。）
+
+### ④ 响应 SSE（与 DSH 流式语义可对接）
+
+```
+metadata / timing_cost / output×N / extra_info / token_usage / done
+output: { response(正文增量), reasoning_content(思考增量),
+          tool_calls:[{index,id,type,function_call:{name,arguments}}] }
+token_usage: { prompt_tokens, completion_tokens, total_tokens, reasoning_tokens,
+               cache_creation_input_tokens, cache_read_input_tokens, … }
+done: { finish_reason:"tool_calls"|"stop" }
+```
+实测：`dsh_local_echo` 被调用（`arguments:"{\"text\":\"hello\"}"`）、思考输出、
+`prompt_tokens:381 / completion_tokens:67 / reasoning_tokens:20 / cache_read_input_tokens:0`。
+⇒ **工具调用 / 思考 / token / 缓存命中率 / 流式 全部齐活**。
+
+### ⑤ 社区同类项目（都可参考）
+
+| 项目 | 说明 |
+|---|---|
+| **autumnsentiment/Trae2api-cn** | 最成熟（130★），三通道 + tools + 思考强度 + 多账号 + 签到，Python/MIT |
+| wangqi233/trae2api | 国内/国际版 → OpenAI/**Anthropic** 兼容 |
+| connectedgraph/trae2api-web | Go，多账号池 |
+| FuSheng-cs/Trae2api-dsh | ⚠️ 现成 DSH 插件但 3★、2026-10-17 后未更新、2 open issues，风险未知 |
+
+### ⑥ 下一步（若要实现）
+
+把本仓 trae adapter 的推理腿从已废的 `llm_utils_chat` 切到 **IDE raw-v2**：
+1. 模型解析复用现有 `batch_get_detail_param` 目录（取 `config_name` + `model_name`）
+2. `transformToSOLOBody` 改为 native `messages` + tools（parameters 序列化）
+3. headers 按 ③ 覆盖；网关/版本回退
+4. SSE 翻译：`output.tool_calls` → DSH tool-call-delta；`reasoning_content` → 思考；`token_usage` → 用量/命中率
+5. 守卫 + 变异验证（按本仓纪律）
+
+⚠️ **图片**：IDE 模式 content 支持 `image_url` 块（`_traecode_content_blocks` 保留 OpenAI image_url），
+与 remote 的 TOS 上传不同；实现时逐模型判定（沿用现有图片能力表）。
