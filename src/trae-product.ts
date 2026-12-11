@@ -411,7 +411,9 @@ export const TRAE: TraeProduct = {
   clientId: 'en1oxy7wnw8j9n',
   appId: '6eefa01c-1036-4c7e-9ca5-d891f63bfcd8',
   ideVersion: '0.1.69',
-  ideVersionCode: '20260917',
+  // ⚠️ version-code 门控模型目录（2026-12-11 实测）：须随官方 build 更新。
+  // 20260212→111 模型（缺新模型）；20261209（官方 build 2026-12-09）→131 含全部新模型。
+  ideVersionCode: '20261209',
   deviceBrand: 'Apple',
   osVersion: 'macOS 15.7.4',
   function: 'solo_work_lite',

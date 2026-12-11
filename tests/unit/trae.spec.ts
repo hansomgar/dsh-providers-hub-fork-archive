@@ -177,8 +177,8 @@ describe('TRAE 请求头构造', () => {
     expect(headers['X-Uid']).toBe('uid-1')
     expect(headers['X-App-Id']).toBe(TRAE.appId)
     expect(headers['X-Ide-Version']).toBe(TRAE.ideVersion)
-    // ⚠️ 官方实测 `x-ide-version-code` 是 `20260212`（不是 TRAE.ideVersionCode）。
-    expect(headers['X-Ide-Version-Code']).toBe('20260212')
+    // version-code 门控目录（2026-12-11）：改用 TRAE.ideVersionCode（随官方 build），不再写死 20260212。
+    expect(headers['X-Ide-Version-Code']).toBe(TRAE.ideVersionCode)
     // ⚠️ 形状对齐官方：Machine-Id 是 **64** hex（旧实现 32 hex）
     expect(headers['X-Machine-Id']).toHaveLength(64)
     expect(headers['X-Machine-Id']).toMatch(/^[0-9a-f]{64}$/)

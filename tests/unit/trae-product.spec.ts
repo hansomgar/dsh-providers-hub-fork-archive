@@ -87,7 +87,9 @@ describe('TRAE 产品配置', () => {
     expect(TRAE.clientId).toBe('en1oxy7wnw8j9n')
     expect(TRAE.appId).toBe('6eefa01c-1036-4c7e-9ca5-d891f63bfcd8')
     expect(TRAE.ideVersion).toBe('0.1.69')
-    expect(TRAE.ideVersionCode).toBe('20260917')
+    // 2026-12-11：version-code 门控目录，20260212→111（缺新模型）/20261209→131（含 V4.1/GLM-5.3/M4/K3）。
+    // 须随官方 build 更新；4011 修复曾误降到 20260212 致目录降级。
+    expect(TRAE.ideVersionCode).toBe('20261209')
     expect(TRAE.deviceBrand).toBe('Apple')
     expect(TRAE.osVersion).toBe('macOS 15.7.4')
   })

@@ -285,9 +285,15 @@ export function traeSOLOHeaders(
     'x-plugin-channel': 'icube-ai',
     'X-App-Version': product.ideVersion,
     'X-Ide-Version': product.ideVersion,
-    /** 官方实测为 `20260212`（不是我们原先的 `20260811`/`20260917`）。 */
-    'X-Ide-Version-Code': '20260212',
-    'X-App-Version-Code': '20260212',
+    /**
+     * ⚠️⚠️ **version-code 门控模型目录**（2026-12-11 实测）：上游按此码下发目录，
+     * 码越旧模型越少。`20260212` 只回 111 个（缺 DeepSeek-V4.1-Flash/GLM-5.3/MiniMax-M4/
+     * Kimi-K3 等新模型）；`20261209`（当前官方 build）回 131 个含全部新模型。
+     * 4011 修复曾误把它从 20260917 降到 20260212 ⇒ 目录被降级。现改用 product.ideVersionCode
+     * （随官方 build 更新），不再写死旧码。
+     */
+    'X-Ide-Version-Code': product.ideVersionCode,
+    'X-App-Version-Code': product.ideVersionCode,
     'X-Ide-Version-Type': 'stable',
     'X-Device-Type': device.type,
     /** 官方对这些值做 URL 编码（空格 → `%20`），旧实现发的是原始值。 */
