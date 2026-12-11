@@ -239,9 +239,10 @@ const ACCOUNTS: Record<string, Array<Record<string, unknown>>> = {
  * 88 条全绿 exit 0 —— 而「历史视图也按 provider→账号→模型 归档」正是本 PR 的两件事之一。
  * 唯一会红的只有两条**源码计数**断言（死分支里的调用同样满足 `=== 2`）。
  */
+const HISTORY_DAY = new Date(Date.now() - 3 * 86_400_000 + 8 * 3_600_000).toISOString().slice(0, 10)
 const HISTORY_WITH_ACCOUNTS = {
   history: [{
-    day: '2026-11-11',
+    day: HISTORY_DAY,
     totals: { requests: 3, totalTokens: 120 },
     channels: [{
       channel: 'direct',
@@ -573,8 +574,8 @@ describe('★ Token 面板按账号归档 · 接线层行为守卫', () => {
     // ① 热力图必须真的渲染出单元格（没有它，「点开某天」这个入口就不存在）
     const cells = findAll((node) => node.props?.className === 'dim-jh-ledgerHeatmapCell')
     expect(cells.length, '历史视图没渲染出热力图单元格').toBeGreaterThan(0)
-    const cell = cells.find((node) => String(node.props.title ?? '').startsWith('2026-11-11'))
-    expect(cell, '找不到 2026-11-11 的用量格').toBeTruthy()
+    const cell = cells.find((node) => String(node.props.title ?? '').startsWith(HISTORY_DAY))
+    expect(cell, '找不到最近历史日的用量格').toBeTruthy()
 
     // ② 点开那一天（`onClick` 里 setExpandedDay ⇒ 重新渲染）
     ;(cell!.props.onClick as () => void)()
@@ -586,7 +587,7 @@ describe('★ Token 面板按账号归档 · 接线层行为守卫', () => {
     // ③ 当日明细树必须出现（历史日树的根是 `dim-jh-ledgerCard`，实时汇总卡也用同一个
     //    类名 ⇒ 必须按「卡片头显示的那一天」挑，不能按下标）
     const cards = findAll((node) => node.props?.className === 'dim-jh-ledgerCard')
-      .filter((node) => textsIn([node]).join(' ').includes('2026-11-11'))
+      .filter((node) => textsIn([node]).join(' ').includes(HISTORY_DAY))
     expect(cards.length, '点开日期后没有出现当日明细树').toBe(1)
     const card = cards[0]!
     const inCard: AnyNode[] = []

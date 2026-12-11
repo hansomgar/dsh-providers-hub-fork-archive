@@ -955,7 +955,7 @@ describe('Today 双站隔离、主机分离与 todayExpiry 三态（含 NEVER）
   })
 
   it('todayExpiry 三态全覆盖：有 resetAt -> 截止时刻；有余额无 resetAt -> NEVER；无余额/失效 -> UNUSABLE', async () => {
-    const resetAt = '2026-12-10T00:00:00.000Z'
+    const resetAt = '2030-12-10T00:00:00.000Z'
     const withDate = await todayExpiry(
       makeCred('e1.sig', 'cn'),
       TODAY,
