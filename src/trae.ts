@@ -2113,6 +2113,10 @@ export function transformToRawChatBody(
 
   // ── Max 模式字段透传（真机验证 llm_raw_chat 接受，2026-12-11）──
   // traeMaxModeFields 注入的成套字段原样搬过去，保留 1M 上下文语义与既有测试口径。
+  // ⚠️ 默认先钉 `model_selection_strategy='manual'`（2026-12-11 实测定因：不设时后台按 auto
+  // 处理，偶发自动换成更弱模型 ⇒ 复杂任务提前收尾）。手动选模型就用 manual 钉住；Max 模式
+  // 若带 strategy='max' 会在下一行覆盖成 max。
+  if (body.model_selection_strategy === undefined) body.model_selection_strategy = 'manual'
   for (const key of ['model_auto_selection', 'model_selection_strategy', 'mode_type', 'context_window_size', 'prompt_max_tokens']) {
     if (openaiBody[key] !== undefined) body[key] = openaiBody[key]
   }

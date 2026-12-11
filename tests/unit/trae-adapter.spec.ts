@@ -835,7 +835,8 @@ describe('TRAE 适配器 · stream 请求构造', () => {
     await collect(adapter, BASIC_OPTIONS)
 
     const body = JSON.parse((fetcher.mock.calls[0] as [string, { body: string }])[1].body)
-    expect(body.model_selection_strategy).toBeUndefined()
+    // Max 关闭：无 Max 专属字段；但 strategy 钉 manual（2026-12-11 实测：不设 strategy 更易提前停）
+    expect(body.model_selection_strategy).toBe('manual')
     expect(body.mode_type).toBeUndefined()
     expect(body.context_window_size).toBeUndefined()
   })
@@ -887,7 +888,8 @@ describe('TRAE 适配器 · stream 请求构造', () => {
     await collect(adapter, BASIC_OPTIONS)
 
     const body = JSON.parse((fetcher.mock.calls[0] as [string, { body: string }])[1].body)
-    expect(body.model_selection_strategy).toBeUndefined()
+    // 模型未标 max_mode：不套 Max 专属字段；strategy 仍钉 manual（绑定用，非臆造 max 限制）
+    expect(body.model_selection_strategy).toBe('manual')
     expect(body.context_window_size).toBeUndefined()
   })
 

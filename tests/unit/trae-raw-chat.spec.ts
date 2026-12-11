@@ -92,6 +92,10 @@ describe('transformToRawChatBody · 消息/tools/思考', () => {
     expect(body.mode_type).toBe(2)
     expect(body.max_tokens).toBe(384000)
   })
+  it('默认钉 model_selection_strategy=manual（不设会更易提前停）；Max 覆盖为 max', () => {
+    expect(transformToRawChatBody({ model: 'x', messages: [] }, META).model_selection_strategy).toBe('manual')
+    expect(transformToRawChatBody({ model: 'x', messages: [], model_selection_strategy: 'max' }, META).model_selection_strategy).toBe('max')
+  })
 })
 
 describe('traeRawChatHeaders · IDE 专属头', () => {
