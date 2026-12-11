@@ -2340,3 +2340,46 @@ Kimi-K3.1-Pro / MiMo-V2.6-Flash 等新模型。
 
 **教训**：①「目录对不上」先查 version-code 门控，别先怀疑账号/网关；
 ② 改身份头修 4011 时**顺带降级了 version-code**，引入目录回归——身份对齐与目录新鲜度是两件事，须分别验证。
+
+---
+
+## ⚠️⚠️ 十四、4011 间歇报障排查（2026-12-11 夜，未定案，待用户确认方案）
+
+**报障**：插件间歇 `4011`（用户表格成败交替）；**官方桌面两条路径（远端 agent / 本地 harness）都从不 4011**。
+
+### 已确认事实（实测）
+
+1. **官方桌面端点**：renderer/aha 日志 `chat_sessions`(remote) 229 次、`llm_raw_chat` 0 次、`llm_utils_chat` 0 次；
+   code_completion 走 `agent: TTNet`（字节原生网络库）。⇒ 官方**远端 agent** 走 remote `chat_sessions`；
+   **本地 harness** 的 LLM 走 TTNet（原生 TLS，日志不记 URL），推断为 llm_raw_chat 但传输层是官方 TTNet。
+2. **remote `chat_sessions` 无 4011**（实测 create+events 200），但它是**服务端 agent**：
+   忽略调用方 tools（实测 get_weather 0 命中，跑自己的 EnvironmentSetup/finish）⇒ **不支持 DSH 客户端工具**，不能直接替换。
+3. **llm_raw_chat 支持客户端工具**（DSH 必需），但**间歇 4011**。
+4. **4011 与下列因素无稳定因果**（逐一实测）：账号（8 号同测同结果）、body 尺寸（7.5KB~1.7MB 都出现过 4011/200）、
+   消息内容（散文/中性化都出现过）、Max 字段（manual/max 都出现过）、思考档。
+   **结果随时间翻转**（4011→200→4011→200），连发 6/20/40 条 tiny 有时全 200 ⇒ **非简单速率 burst**。
+5. **Node fetch vs 系统 curl(Schannel) 配对**：开窗时两者同 200；**未能在关窗期配对**（关窗不可按需复现）⇒ TLS 差异**未证实**。
+
+### 假设（按可能性）
+
+- **A. TLS/传输指纹**：官方 TTNet 指纹正确→风控分低→不 4011；Node fetch 指纹非官方→分高→有频率即跨阈值闪烁。
+  magpie 用 Bun/BoringSSL/Chrome 指纹佐证此方向。**未证实**（缺关窗配对 + 无 impersonate 工具）。
+- **B. 上游间歇闸门 + 官方透明重试**：4011 是上游瞬时风控；官方桌面内部自动重试→用户看不到；插件此前直接抛→用户看到。
+- **C. 后端节点差异**：部分边缘节点带闸门，请求轮询→闪烁。
+
+### 已做缓解（已提交 ce598a93，llm_raw_chat 路线）
+
+4011 退避 20s 再重试（HTTP+流内两路径，`DSH_TRAE_ABNORMAL_BACKOFF_MS` 可调）+ 换号 + 60s 短冷却。
+（4011 改回可换号：shouldRotateTraeAccount 含 abnormal-account；冷却 2h→60s。）
+
+### 候选方案（待用户确认，未动代码）
+
+1. **透明退避重试**（已做）：对齐官方「内部重试」行为，撞关窗等 20s 重试。保 DSH 客户端工具。
+2. **TLS 伪装**（curl-impersonate / wreq-js / cycletls 模拟 Chrome/TTNet 指纹）：若假设 A 成立可根治；需加依赖，**先关窗配对验证**。
+3. **请求节流**：降低频率避免跨阈值，可叠加 1。
+4. ~~切 remote~~：无 4011 但丢 DSH 客户端工具，**不采用**。
+
+### 教训
+
+① 官方「从不报错」≠ 上游不报错，可能是**官方透明重试**掩盖；② 间歇风控**不可按需复现**，bisect 结论会被时间翻转污染，
+须**配对对照 + 关窗期采样**才能归因；③ 端点选择受「客户端工具 vs 服务端 agent」约束，不能只看 4011 有无。
