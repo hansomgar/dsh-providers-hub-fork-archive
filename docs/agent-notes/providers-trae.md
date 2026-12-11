@@ -2292,6 +2292,9 @@ agent 是减分项。**`llm_raw_chat` 用 native `messages` 数组，角色/tool
   桌面 ai-modules-chat 的 8 处 `image_url` 全是**图片生成工具**（text_to_image/video），无聊天图片输入块。
   ⇒ **图片输入只能走 remote 会话**（query 里的 attachment，但那套**无调用方 tools**）。
   ⇒ 对 DSH：纯文本+工具用 llm_raw_chat；识图需 remote 会话或另接多模态渠道（trade-off）。
+  ⚠️ **待深挖（用户实证）**：用户实际使用 Trae IDE 时**图片是支持的** ⇒ 桌面发图必走了本轮未找到的端点/机制
+  （可能 IDE 聊天发图时切到 remote/agent 模式，或另有未公开的多模态 raw 变体）。**本轮「llm_raw_chat 不支持图片」
+  仅指 chat_v3 + messages.content 这条路；不代表 Trae IDE 整体不支持图片。后续需抓桌面发图的实际路由再定。**
 - **`max_tokens` 不是 llm_raw_chat 的 body 字段**：`LLMRawChatV2` 字段集无 max_tokens；实测 max_tokens=30 仍输出 6802 token。
   ⇒ 按请求限输出**不可控**；输出上限须靠目录声明 + 客户端截断（`max_output_tokens` 是 remote/legacy body 的字段）。
 - **第三方「bai|」模型**（如 glm-5.3-flash，config_source=3）需 `is_custom_model` 等特殊处理，本轮未跑通（主模型 DeepSeek-Flash/Pro、glm-5 已通）。
