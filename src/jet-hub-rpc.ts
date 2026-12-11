@@ -11747,6 +11747,27 @@ function registerJetHubEndpoints(
          * 也保持可区分（与 `isFree` 的「未知不编造」同一约定）。
          */
         const benefitOnlyIds = req.provider === 'codearts' ? codeArtsBenefitModelIds() : undefined
+        /**
+         * 补齐 `listModels()` 拿不到窗口的条目（被关闭 / 已下架 / 适配器未附加）。
+         *
+         * `listModels()` 已过滤黑名单 ⇒ 关闭项不在表里；而设置页目录用的是未过滤的
+         * `listAllModels()`。用户要求**每个**模型悬停都有上下文，故对缺失 id 逐个
+         * `resolveModelInfo`（窗口在 `context.contextWindow`，宿主 buildModelCatalog
+         * 同款取法）。单个失败不带走整表。
+         */
+        if (typeof llm.resolveModelInfo === 'function') {
+          const missing = catalog.filter((model) => !contextWindowById.has(model.id))
+          await Promise.all(missing.map(async (model) => {
+            try {
+              const resolved = await llm.resolveModelInfo!(req.provider, model.id) as
+                { context?: { contextWindow?: number } } | undefined
+              const window = resolved?.context?.contextWindow
+              if (typeof window === 'number' && Number.isFinite(window) && window > 0) {
+                contextWindowById.set(model.id, window)
+              }
+            } catch { /* 单模型解析失败 ⇒ 该条保持「未知」，不影响其余 */ }
+          }))
+        }
         const value: RpcModelListResponse = {
           models: catalog.map((model) => ({
             id: model.id,

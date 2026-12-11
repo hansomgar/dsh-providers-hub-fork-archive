@@ -321,7 +321,7 @@ describe('ModelLabel：外来渠道的行必须保住宿主徽标（腿 2）', (
     expect(chip.props['data-tone']).toBe('success')
     // 外来徽标没有长句可给（数据不在我们手里）⇒ title 回落成短标签,
     // 刻意如此：宁可重复一句，也不替上游编一句。
-    expect(chip.props.title).toBe('Free now')
+    expect(String(chip.props.title)).toContain('Free now')
   })
 
   it('★★ 同一份 badge 给中文读者 ⇒ 换成本地区文案', async () => {

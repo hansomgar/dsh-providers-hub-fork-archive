@@ -39,6 +39,20 @@ export function formatTokenCount(value) {
 }
 
 /**
+ * 单独一行「最大上下文：…」（供徽标 chip 的悬停追加，保证带徽标的行也有上下文）。
+ *
+ * @param {unknown} contextWindow 令牌数
+ * @returns {string} 缺失/非法 ⇒ 「最大上下文：未知」
+ */
+export function contextLine(contextWindow) {
+  const compact = formatContextWindow(contextWindow)
+  const exact = formatTokenCount(contextWindow)
+  return compact === undefined
+    ? '最大上下文：未知'
+    : `最大上下文：${compact}（${exact} tokens）`
+}
+
+/**
  * 一行模型提示文案（名字 + id + 最大上下文 + 可选介绍）。
  *
  * @param {object} input
@@ -59,11 +73,7 @@ export function modelHoverText({ name, id, contextWindow, description, dead } = 
   const lines = []
   if (head.length > 0) lines.push(dead === true ? `${head}（上游已下架，点击「重新显示」可恢复）` : head)
 
-  const compact = formatContextWindow(contextWindow)
-  const exact = formatTokenCount(contextWindow)
-  lines.push(compact === undefined
-    ? '最大上下文：未知'
-    : `最大上下文：${compact}（${exact} tokens）`)
+  lines.push(contextLine(contextWindow))
 
   if (typeof description === 'string' && description.trim().length > 0) {
     lines.push(description.trim())

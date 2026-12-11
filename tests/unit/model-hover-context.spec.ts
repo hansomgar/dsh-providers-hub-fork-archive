@@ -159,4 +159,75 @@ describe('ModelLabel：名字悬停走 model.list 兜底', () => {
     const names = findAll(created[0], "dim-jh-modelLabelName")
     expect(String(names[0]!.props.title ?? '')).toContain('最大上下文：1M（1,000,000 tokens）')
   })
+
+  it('★★★ props.rpcCall 缺失（single 槽不喂 inject）时靠模块级出口兜底', async () => {
+    const ctxStub = {
+      slots: { inject: (_n: string, cb: () => unknown) => { cb(); return () => {} }, register: () => () => {} },
+      logger: { warn: () => {} },
+    } as never
+    mod.registerModelLabelSlot(ctxStub, rpc)
+    created.length = 0
+    // 刻意不传 rpcCall：模拟宿主 single 槽不把 inject 产物喂进 props。
+    mod.ModelLabel({
+      provider: { id: 'qwenworkintl', name: 'QwenWork' },
+      model: { id: 'minimax-m4', name: 'MiniMax-M4 · x0.72' },
+      placement: 'option',
+      selected: false,
+    })
+    await flush()
+    created.length = 0
+    mod.ModelLabel({
+      provider: { id: 'qwenworkintl', name: 'QwenWork' },
+      model: { id: 'minimax-m4', name: 'MiniMax-M4 · x0.72' },
+      placement: 'option',
+      selected: false,
+    })
+    const names = findAll(created[0], 'dim-jh-modelLabelName')
+    expect(String(names[0]!.props.title ?? '')).toContain('最大上下文：500K（500,000 tokens）')
+  })
+
+  it('★★ 带徽标行的 chip 悬停也带上下文（不再只有促销文案）', async () => {
+    const now = Date.now()
+    behavior = async (method) => {
+      if (method === 'promotion.candidates') {
+        return {
+          providers: {
+            buddy: [{
+              modelId: 'hy4flash-free',
+              promotion: {
+                id: 'p1', source: 'promotion', modelIds: ['hy4flash-free'],
+                badge: { label: '限时免费', labelEn: 'Free', color: '#009273', display: 'activeOnly' },
+                hover: { zh: '每日赠送免费额度。', en: 'Free daily.' },
+                schedule: { timezone: 'Asia/Shanghai', validFrom: now - 86_400_000, validUntil: now + 86_400_000 },
+                timeDeclared: true, standingEligible: true, priority: 200,
+              },
+            }],
+          },
+        }
+      }
+      if (method === 'model.list') return { models: [{ id: 'hy4flash-free', contextWindow: 200_000 }] }
+      return {}
+    }
+    mod.ModelLabel({
+      provider: { id: 'buddy', name: 'B' },
+      model: { id: 'hy4flash-free', name: 'Hy4' },
+      rpcCall: rpc,
+      placement: 'option',
+      selected: false,
+    })
+    await flush()
+    created.length = 0
+    mod.ModelLabel({
+      provider: { id: 'buddy', name: 'B' },
+      model: { id: 'hy4flash-free', name: 'Hy4' },
+      rpcCall: rpc,
+      placement: 'option',
+      selected: false,
+    })
+    const chips = findAll(created[created.length - 1], "dim-jh-modelPromoChip")
+    expect(chips).toHaveLength(1)
+    const chipTitle = String(chips[0]!.props.title ?? '')
+    expect(chipTitle).toContain('每日赠送免费额度')
+    expect(chipTitle).toContain('最大上下文：200K（200,000 tokens）')
+  })
 })

@@ -48,7 +48,7 @@
 
 import * as React from 'react';
 
-import { modelHoverText } from './model-info-format.js';
+import { modelHoverText, contextLine } from './model-info-format.js';
 
 import { selectPromotionAt } from '../../src/model-promotions.js';
 import {
@@ -339,17 +339,24 @@ export function ModelLabel(props) {
   /**
    * 兜底取该 provider 的上下文窗口（宿主目录会丢弃 `contextWindow`，见
    * `loadContexts` 的注释）。取数完成后 `notify()` ⇒ 已挂载行自动重渲染。
+   *
+   * ⚠️ **必须回落到模块级 `boundRpcCall`**：`register({ inject })` 的产物对
+   * `single` 槽是否喂进 props 无法从宿主产物证实（本文件头注释），生产里
+   * `props.rpcCall` 可能是 undefined ⇒ 只信 props 会让兜底永不触发、全显「未知」。
    */
   React.useEffect(() => {
-    if (typeof rpcCall === 'function' && providerId.length > 0) void loadContexts(rpcCall, providerId);
+    const call = typeof rpcCall === 'function' ? rpcCall : boundRpcCall;
+    if (typeof call === 'function' && providerId.length > 0) void loadContexts(call, providerId);
   }, [rpcCall, providerId]);
 
-  /** 名字悬停：模型名（含 id）+ 最大上下文。徽标 chip 自己的 title 不受影响。 */
+  /** 名字悬停：模型名（含 id）+ 最大上下文。 */
   const nameTitle = modelHoverText({
     name: model !== null && typeof model === 'object' ? model.name : undefined,
     id: modelId,
     contextWindow: contextWindowOf(model, providerId),
   });
+  /** 徽标 chip 悬停也要带上下文（否则带徽标的行悬停只有促销文案）。 */
+  const ctxLine = contextLine(contextWindowOf(model, providerId));
 
   // 腿 1：本插件有候选 ⇒ 按此刻挑一枚，画 chip + 长悬停。
   const rows = candidatesSnapshot !== null && typeof candidatesSnapshot === 'object'
@@ -404,7 +411,7 @@ export function ModelLabel(props) {
         className: 'dim-jh-modelPromoChip',
         'data-tone': hostBadgeToneOf(promotionTone(selected)),
         ...(accent === undefined ? {} : { 'data-accent': accent }),
-        ...(tooltip.length > 0 ? { title: tooltip } : {}),
+        ...(tooltip.length > 0 ? { title: `${tooltip}\n${ctxLine}` } : { title: ctxLine }),
       }, label)));
   }
 
@@ -437,7 +444,7 @@ export function ModelLabel(props) {
       className: 'dim-jh-modelPromoChip',
       'data-tone': hostBadgeToneOf(badge.tone),
       ...(hostAccent === undefined ? {} : { 'data-accent': hostAccent }),
-      title: hostText,
+      title: `${hostText}\n${ctxLine}`,
     }, hostText)));
 }
 
