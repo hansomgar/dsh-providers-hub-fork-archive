@@ -1431,6 +1431,7 @@ describe('TRAE 适配器 · 限流换号', () => {
    * | 文案 | 原样 | **补真因说明** |
    */
   it('★★★ 4011 换号（瞬时账号窗口）：取下一账号、记 60s 短冷却、第二账号成功', async () => {
+    process.env.DSH_TRAE_ABNORMAL_BACKOFF_MS = '0' // 单测不真等退避
     const pool = {
       findAccountIdByCredential: async () => 'trae-1',
       updateModelRateLimit: vi.fn(async () => {}),
@@ -1463,6 +1464,7 @@ describe('TRAE 适配器 · 限流换号', () => {
     expect(cooldownMs).toBeLessThanOrEqual(60_000 + 5_000)
     // ③ 第二账号成功，流正常产出
     expect(chunks.length).toBeGreaterThan(0)
+    delete process.env.DSH_TRAE_ABNORMAL_BACKOFF_MS
   })
 
   it('全部账号受限时报 QUOTA_EXCEEDED', async () => {

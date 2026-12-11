@@ -18,6 +18,21 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
+import { writeFileSync } from 'node:fs'
+
+/**
+ * 4011（abnormal-account）重试前的退避等待（2026-12-11 实测）。
+ * 上游 4011 是**按时间闪烁的闸门**（分钟级开/关，与账号/尺寸/内容无关）：
+ * 关窗时所有请求 4011、开窗时全 200。立即换号/重试仍撞关窗；退避等待
+ * 几十秒再重试才能赶上开窗口。取 20s 兼顾响应速度与开窗概率。
+ */
+const TRAE_ABNORMAL_BACKOFF_MS = 20_000
+const traeBackoffSleep = (ms: number): Promise<void> => new Promise(r => setTimeout(r, ms))
+/** 退避时长可经 DSH_TRAE_ABNORMAL_BACKOFF_MS 覆盖（单测设 0 避免真等）。 */
+function traeAbnormalBackoffMs(): number {
+  const v = Number.parseInt(process.env.DSH_TRAE_ABNORMAL_BACKOFF_MS ?? '', 10)
+  return Number.isFinite(v) && v >= 0 ? v : TRAE_ABNORMAL_BACKOFF_MS
+}
 import type { CredentialRef } from '@deepseek-ai/dsh-credentials'
 import { CONTEXT_WINDOW_EXCEEDED_CODE, LlmAdapter, LlmError, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, LlmModelInfo, LlmProviderInfo, LlmResolvedModelInfo, StreamChunk } from '@deepseek-ai/dsh-llm'
@@ -1666,6 +1681,8 @@ export class TraeAdapter extends LlmAdapter {
 
         const maxRotate = TRAE_MAX_ROTATE - 1
         for (let round = 0; round < maxRotate; round++) {
+          // 4011 时间闪烁闸门：退避等待再换号重试，赶上开窗口（2026-12-11）
+          if (lastKind === 'abnormal-account') await traeBackoffSleep(traeAbnormalBackoffMs())
           const next = await pool.getAvailableAccount<TraeCredential>(
             this.product.id, options.model, tried,
           )
@@ -1779,6 +1796,8 @@ export class TraeAdapter extends LlmAdapter {
               options.model,
               Date.now() + cooldownMs,
             )
+            // 4011 时间闪烁闸门：退避等待再换号重发，赶上开窗口（2026-12-11）
+            if (kind === 'abnormal-account') await traeBackoffSleep(traeAbnormalBackoffMs())
           }
           // ⚠️ **标记之后**才判预算（2026-10-25 审计 P1，见上面那条注释）：
           // 预算用尽时当前账号已经写好冷却，此处抛出不会漏标。
@@ -1846,6 +1865,14 @@ export class TraeAdapter extends LlmAdapter {
     const headers = new Headers(
       traeRawChatHeaders(credential, this.product, this.channelFor(options.model), this.machineIdGeneration()),
     )
+    // TEMP-DEBUG：抓真实出站请求供排查 4011（用户要求保留，排查完删除）
+    try {
+      writeFileSync('E:/Data/data_dsh/2026/dsh-agent-proxy/.agents_temp/trae-last-request.json', JSON.stringify({
+        url: `${this.product.agentHost}${TRAE_RAW_CHAT_PATH}`,
+        headers: Object.fromEntries(headers.entries()),
+        body: JSON.parse(body),
+      }, null, 2))
+    } catch { /* ignore */ }
     try {
       markLedgerDispatch()
       return await this.fetchImpl(`${this.product.agentHost}${TRAE_RAW_CHAT_PATH}`, {
