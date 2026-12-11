@@ -2283,15 +2283,21 @@ agent 是减分项。**`llm_raw_chat` 用 native `messages` 数组，角色/tool
 
 ### ③ 缺口 / 限制（如实登记）
 
-- **图片 inline 不被处理**：OpenAI `image_url:{url:data:…}` 回 200 但模型「看不到图」（prompt_tokens=95，图未计入）；
-  renderer block `{type:image_url,value:{mimeType,data}}` 回 4001。⇒ **llm_raw_chat 不吃 inline base64**，
-  图片须走 **TOS 上传 → `trae-res://` URI**（remote 那套上传流程，独立子任务，未在本轮验证）。
-  Trae2api-cn 的 IDE 路径也不上传图片（保留 image_url 块），其图片实际可能路由到 remote/work。
+- **图片：llm_raw_chat 不支持图片输入（穷尽实测 definitive）**：
+  inline data URI（OpenAI 形）回 200 但图忽略（prompt_tokens≈92，图未计入）；renderer block `value:{mimeType,data}` 回 4001；
+  **TOS 上传已跑通**（魔数 `[134,174,198,27]` + `Content-Type:application/octet-stream` + CRC32(魔数+图) →
+  `get_resource_upload_url`(targets+biz_type:remote_resource) → PUT `https://{host}/{store_uri}` → `commit_resource_upload_result`，
+  PUT 200 + commit 200），但上传后的 `trae-res://remote_resource/{store_uri}` 在 llm_raw_chat 里**仍不被处理**
+  （image_url.url=URI 忽略 / value 块 4001 / attachment 4001 / `multimodal` function 4001）。
+  桌面 ai-modules-chat 的 8 处 `image_url` 全是**图片生成工具**（text_to_image/video），无聊天图片输入块。
+  ⇒ **图片输入只能走 remote 会话**（query 里的 attachment，但那套**无调用方 tools**）。
+  ⇒ 对 DSH：纯文本+工具用 llm_raw_chat；识图需 remote 会话或另接多模态渠道（trade-off）。
 - **`max_tokens` 不是 llm_raw_chat 的 body 字段**：`LLMRawChatV2` 字段集无 max_tokens；实测 max_tokens=30 仍输出 6802 token。
-  ⇒ 按请求限输出**不可控**；输出上限须靠目录声明 + 客户端截断，或另寻字段（`max_output_tokens` 是 remote/legacy body 的）。
-- **第三方「bai|」模型**（如 glm-5.3-flash）需 `is_custom_model` 等特殊处理，本轮未跑通（主模型已通）。
+  ⇒ 按请求限输出**不可控**；输出上限须靠目录声明 + 客户端截断（`max_output_tokens` 是 remote/legacy body 的字段）。
+- **第三方「bai|」模型**（如 glm-5.3-flash，config_source=3）需 `is_custom_model` 等特殊处理，本轮未跑通（主模型 DeepSeek-Flash/Pro、glm-5 已通）。
 
 ### ④ 结论
 
 **DSH provider 核心能力全面可行**（文本/系统提示/单轮+并行工具/多轮工具往返/思考强度/多模型/流式/用量/缓存）。
-图片需 TOS 上传子任务；max_tokens 按请求不可控（限制）。**主体可实现，图片与输出上限是已知边界。**
+**图片：llm_raw_chat 不支持输入**（TOS 上传跑通但 URI 不被处理，须 remote 会话——而那套无调用方 tools）；
+**max_tokens 按请求不可控**（限制）。**主体可实现，图片与输出上限是已知边界。**
