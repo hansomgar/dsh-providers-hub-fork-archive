@@ -287,6 +287,30 @@ export function formatTps(entry) {
 }
 
 /**
+ * 速率格的悬浮详情：**当前速率** + **折算速率**（用户 2026-12-12 要求）。
+ *
+ * - 当前速率 = 记账层 `tps`（官方口径：输出 ÷ **首字之后**的解码用时）；
+ * - 折算速率 = **输出 token ÷ 总用时**（`durationMs`，含首字等待），
+ *   反映「整笔请求平均每秒产出多少输出 token」，比解码速率更贴近体感。
+ *
+ * ⚠️ 没收到 usage / 总用时不可测 ⇒ 折算显示 `—`（不编造 0）；
+ *    输出为 0 但 usage 已报 ⇒ 折算 0 tok/s（是真的没产出）。
+ */
+export function tpsTooltip(entry) {
+  if (!entry || typeof entry !== 'object') return '暂无速率数据';
+  const cur = entry.tps;
+  const curText = typeof cur === 'number' && Number.isFinite(cur) && cur > 0 ? cur + ' tok/s' : '—';
+  const out = Number(entry.outputTokens ?? 0);
+  const dur = Number(entry.durationMs ?? 0);
+  const eff = entry.usageReported === true && Number.isFinite(out) && out >= 0 && Number.isFinite(dur) && dur > 0
+    ? Math.round((out / (dur / 1000)) * 10) / 10
+    : undefined;
+  const effText = eff === undefined ? '—' : eff + ' tok/s';
+  return '当前速率 ' + curText + '（输出 ÷ 首字后用时）\n'
+    + '折算速率 ' + effText + '（输出 ÷ 总用时）';
+}
+
+/**
  * 性能格显示均值与稳健分位数；没有完整分布样本时只显示均值。
  *
  * ⚠️ 速率是**算术均值**，对离群样本敏感（用户 2026-10-07 报障「982.5 tok/s」）。

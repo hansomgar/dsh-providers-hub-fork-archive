@@ -221,6 +221,7 @@ import {
   rangeDaysOf,
   tokenSummaryText,
   tokenSummaryTooltip,
+  tpsTooltip,
   todayDayKey,
   totalTokensOf,
 } from './token-ledger-panel.js';
@@ -5520,7 +5521,7 @@ function TokenLedgerPanel({ rpcCall, onClose, chrome = 'modal' }) {
           'data-cache-unknown': isCacheRateUnknown(entry) ? 'true' : 'false',
         }, entryTokenText(entry)),
         React.createElement('td', null, formatTtft(entry)),
-        React.createElement('td', null, formatTps(entry)),
+        React.createElement('td', { title: tpsTooltip(entry) }, formatTps(entry)),
         React.createElement('td', null, formatDuration(entry.durationMs)),
         /**
          * ⚠️ **失败格改成按钮**（2026-12-08，用户要求「能看出完整上游返回情况及失败原因」）。

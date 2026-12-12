@@ -11,6 +11,7 @@ import {
   channelLabel,
   channelOrder,
   entryTokenText,
+  tpsTooltip,
   formatDuration,
   formatEntryTime,
   formatTps,
@@ -88,6 +89,26 @@ describe('tokenSummaryText / entryTokenText', () => {
     // 上游没上报缓存字段 ⇒ 命中率 -（不编造 0）
     expect(entryTokenText({ usageReported: true, inputTokens: 1000, outputTokens: 10 }))
       .toBe('1K\u00A0\u00A0·\u00A0\u00A0-')
+  })
+})
+
+describe('tpsTooltip：当前速率 + 折算速率（输出÷总用时）', () => {
+  it('★★★ 两行都给口径；折算 = 输出 ÷ 总用时', () => {
+    const text = tpsTooltip({ tps: 231.2, outputTokens: 1000, durationMs: 3240, usageReported: true })
+    expect(text).toContain('当前速率 231.2 tok/s')
+    expect(text).toContain('首字后用时')
+    expect(text).toContain('折算速率 308.6 tok/s')
+    expect(text).toContain('输出 ÷ 总用时')
+  })
+
+  it('★★ 没收到 usage / 总用时不可测 ⇒ 折算 —（不编造）', () => {
+    expect(tpsTooltip({ tps: 100, outputTokens: 1000, durationMs: 0, usageReported: true })).toContain('折算速率 —')
+    expect(tpsTooltip({ outputTokens: 1000, durationMs: 1000, usageReported: false })).toContain('折算速率 —')
+    expect(tpsTooltip({ outputTokens: 1000, durationMs: 1000, usageReported: false })).toContain('当前速率 —')
+  })
+
+  it('★ 输出 0 但 usage 已报 ⇒ 折算 0 tok/s（真的没产出）', () => {
+    expect(tpsTooltip({ outputTokens: 0, durationMs: 1000, usageReported: true })).toContain('折算速率 0 tok/s')
   })
 })
 
