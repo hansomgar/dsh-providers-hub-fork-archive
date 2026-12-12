@@ -12,6 +12,8 @@ import {
   channelOrder,
   entryTokenText,
   tpsTooltip,
+  toggleCollapsedIds,
+  isProviderCollapsed,
   formatDuration,
   formatEntryTime,
   formatTps,
@@ -109,6 +111,21 @@ describe('tpsTooltip：当前速率 + 折算速率（输出÷总用时）', () =
 
   it('★ 输出 0 但 usage 已报 ⇒ 折算 0 tok/s（真的没产出）', () => {
     expect(tpsTooltip({ outputTokens: 0, durationMs: 1000, usageReported: true })).toContain('折算速率 0 tok/s')
+  })
+})
+
+describe('折叠键纯函数：toggle / 判据', () => {
+  it('★★★ toggle 增删且不原地改；判据只认列表成员', () => {
+    const a = ['2026-12-12:raccoon']
+    const b = toggleCollapsedIds(a, 'live:qwenworkintl')
+    expect(b).toEqual(['2026-12-12:raccoon', 'live:qwenworkintl'])
+    expect(a, '不得原地改').toEqual(['2026-12-12:raccoon'])
+    expect(toggleCollapsedIds(b, '2026-12-12:raccoon')).toEqual(['live:qwenworkintl'])
+    expect(isProviderCollapsed(b, 'live:qwenworkintl')).toBe(true)
+    expect(isProviderCollapsed(b, '2026-12-12:raccoon')).toBe(true)
+    expect(isProviderCollapsed(b, 'live:raccoon')).toBe(false)
+    expect(isProviderCollapsed(undefined, 'x')).toBe(false)
+    expect(toggleCollapsedIds(undefined, 'x')).toEqual(['x'])
   })
 })
 

@@ -1539,6 +1539,15 @@ const STYLES = `
 }
 .dim-jh-ledgerProviderName { min-width: 0; font-size: 11.5px; line-height: 17px; font-weight: 700; color: var(--dsw-alias-label-primary, #1f2329); overflow-wrap: anywhere; }
 .dim-jh-ledgerProviderSum { margin-left: auto; flex: none; font-size: 11px; line-height: 16px; font-variant-numeric: tabular-nums; color: var(--dsw-alias-label-tertiary, #8f959e); white-space: nowrap; }
+/* ── 供应商行首折叠箭头（2026-12-12）：▸ 折叠 / ▾ 展开 ──
+   仅本次打开期间记忆；刷新不重置（状态在组件 state，不在数据里）。 */
+.dim-jh-ledgerCollapse {
+  flex: none; align-self: center; width: 16px; height: 16px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: transparent; border: none; border-radius: 4px; cursor: pointer;
+  font-size: 10px; line-height: 1; color: var(--dsw-alias-label-tertiary, #8f959e);
+}
+.dim-jh-ledgerCollapse:hover { background: color-mix(in srgb, var(--dsw-alias-label-primary, #1f2329) 10%, transparent); color: var(--dsw-alias-label-primary, #1f2329); }
 
 /* ── 第二层：账号（分组头）—— 缩进 30px ──
    ⚠️ 单账号与多账号样式完全一致（用户 2026-11-11 决策）：层级由色块与缩进表达，

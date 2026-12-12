@@ -33,6 +33,26 @@ export function channelLabel(channel) {
   return channel === 'gateway' ? '网关' : '直连';
 }
 
+/**
+ * 供应商明细折叠状态（用户 2026-12-12 要求）：纯函数，便于单测。
+ *
+ * 键粒度 = **日期 + 供应商**（历史树 `<day>:<provider>`；实时卡无日期，
+ * 用 `live:<provider>`）。状态住在组件 state，**不随刷新重置**。
+ *
+ * @param {string[]} ids 当前折叠键列表
+ * @param {string} key 要切换的键
+ * @returns {string[]} 新列表（不原地改）
+ */
+export function toggleCollapsedIds(ids, key) {
+  const list = Array.isArray(ids) ? ids : [];
+  return list.includes(key) ? list.filter((k) => k !== key) : [...list, key];
+}
+
+/** 该键是否处于折叠态。 */
+export function isProviderCollapsed(ids, key) {
+  return Array.isArray(ids) && ids.includes(key);
+}
+
 /** 渠道排序：直连在前（它是 DSH 用户的主路径），网关在后。 */
 export function channelOrder(a, b) {
   return (a === 'direct' ? 0 : 1) - (b === 'direct' ? 0 : 1);

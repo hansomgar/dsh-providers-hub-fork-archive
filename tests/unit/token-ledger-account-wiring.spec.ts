@@ -623,3 +623,46 @@ describe('★ Token 面板按账号归档 · 接线层行为守卫', () => {
     expect(textsIn([card]).join(' '), '合并行必须有 → 箭头').toContain('→')
   })
 })
+
+describe('★★★ 供应商明细折叠（2026-12-12）', () => {
+  const rpcCall = async (method: string): Promise<unknown> => {
+    if (method === 'usage.tokenLedger') return { snapshot: SNAPSHOT }
+    if (method === 'usage.tokenLedgerHistory') return HISTORY_WITH_ACCOUNTS
+    if (method === 'account.list') return { accounts: [] }
+    return {}
+  }
+  const rerender = async (): Promise<void> => {
+    cursor = 0
+    pendingEffects = []
+    root = panel!({ rpcCall, onClose: () => {} })
+    await flush(3)
+  }
+  const accounts = (): number => findAll((n) => n.props?.className === 'dim-jh-ledgerAccount').length
+  const clickFirstCollapse = (): void => {
+    const btns = findAll((n) => n.props?.className === 'dim-jh-ledgerCollapse')
+    expect(btns.length, '供应商行必须有折叠箭头').toBeGreaterThan(0)
+    ;(btns[0]!.props.onClick as (e: { stopPropagation: () => void }) => void)({ stopPropagation: () => {} })
+  }
+
+  it('★★★ 点击收起账号行、汇总行保留；重渲染（刷新）不展开；再点展开', async () => {
+    await renderPanel(rpcCall)
+    const before = accounts()
+    expect(before, '初始必须有账号行').toBeGreaterThan(0)
+    const headsBefore = findAll((n) => n.props?.className === 'dim-jh-ledgerProviderHead').length
+
+    clickFirstCollapse()
+    await rerender()
+    const collapsed = accounts()
+    expect(collapsed, '折叠后账号行必须减少').toBeLessThan(before)
+    expect(findAll((n) => n.props?.className === 'dim-jh-ledgerProviderHead').length, '汇总行必须保留').toBe(headsBefore)
+
+    // 模拟刷新重拉（load 只重置 snapshot，不碰折叠 state）⇒ 仍折叠
+    await rerender()
+    expect(accounts(), '刷新后不得自动展开').toBe(collapsed)
+
+    // 再点一次 ⇒ 展开回原样
+    clickFirstCollapse()
+    await rerender()
+    expect(accounts(), '再次点击必须展开').toBe(before)
+  })
+})

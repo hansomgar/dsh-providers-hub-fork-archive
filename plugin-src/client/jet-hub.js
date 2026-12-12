@@ -199,6 +199,8 @@ import {
   isCacheHitRateLow,
   isCacheRateUnknown,
   entryTokenText,
+  toggleCollapsedIds,
+  isProviderCollapsed,
   failureDetailSections,
   failureDetailText,
   formatDuration,
@@ -4849,6 +4851,26 @@ function TokenLedgerPanel({ rpcCall, onClose, chrome = 'modal' }) {
   /** 当前展开的渠道（`null` = 全部）。账本最多两个渠道，不做更深层的筛选。 */
   const [selected, setSelected] = React.useState(null);
   /**
+   * 供应商明细折叠键（`<day>:<provider>` / 实时卡 `live:<provider>`）。
+   * ⚠️ **不随 `load()/loadHistory()` 重置** ⇒ 点右上角刷新保持折叠（用户要求）。
+   * 仅本次打开期间有效（关闭面板即丢），不做 localStorage 持久化。
+   */
+  const [collapsedKeys, setCollapsedKeys] = React.useState([]);
+  /**
+   * 供应商行首的折叠箭头（实时卡与历史日树共用同一枚按钮工厂）。
+   * ▸ = 已折叠（点击展开）；▾ = 展开中（点击折叠）。
+   */
+  const collapseButton = (key) => React.createElement('button', {
+    type: 'button',
+    className: 'dim-jh-ledgerCollapse',
+    'aria-expanded': isProviderCollapsed(collapsedKeys, key) ? 'false' : 'true',
+    title: isProviderCollapsed(collapsedKeys, key) ? '展开该供应商的账号明细' : '折叠该供应商的账号明细',
+    onClick: (event) => {
+      event.stopPropagation();
+      setCollapsedKeys((prev) => toggleCollapsedIds(prev, key));
+    },
+  }, isProviderCollapsed(collapsedKeys, key) ? '▸' : '▾');
+  /**
    * 历史视图（第 4 期）：窗口 key（HISTORY_RANGES 的 key）+ 数据 + 加载态。
    *
    * ⚠️ 历史与明细是**两份独立数据**（落盘日聚合 vs 内存流水），各自加载、
@@ -5283,6 +5305,7 @@ function TokenLedgerPanel({ rpcCall, onClose, chrome = 'modal' }) {
           key: providerRow.provider, className: 'dim-jh-ledgerProvider',
         },
           React.createElement('div', { className: 'dim-jh-ledgerProviderHead' },
+            collapseButton('live:' + providerRow.provider),
             React.createElement('span', { className: 'dim-jh-ledgerProviderName' }, providerRow.provider),
             /**
              * ★★★ **账号数小胶囊**（2026-12-07 用户选定方案 A）。
@@ -5305,7 +5328,7 @@ function TokenLedgerPanel({ rpcCall, onClose, chrome = 'modal' }) {
             perfCell(providerRow.totals),
             React.createElement('span', { className: 'dim-jh-ledgerProviderSum', title: tokenSummaryTooltip(providerRow.totals) },
               tokenSummaryText(providerRow.totals))),
-          renderProviderBody(providerRow))))));
+          isProviderCollapsed(collapsedKeys, 'live:' + providerRow.provider) ? [] : renderProviderBody(providerRow))))));
   };
 
   const entries = Array.isArray(snapshot?.entries) ? snapshot.entries : [];
@@ -5719,6 +5742,7 @@ function TokenLedgerPanel({ rpcCall, onClose, chrome = 'modal' }) {
         key: providerRow.provider, className: 'dim-jh-ledgerProvider',
       },
         React.createElement('div', { className: 'dim-jh-ledgerProviderHead' },
+          collapseButton(dayRow.day + ':' + providerRow.provider),
           React.createElement('span', { className: 'dim-jh-ledgerProviderName' }, providerRow.provider),
           /** ★ 账号数小胶囊 + 总请求次数（2026-12-07）：与实时汇总卡同源文案。 */
           providerAccountCountText(providerRow) === ''
@@ -5743,7 +5767,7 @@ function TokenLedgerPanel({ rpcCall, onClose, chrome = 'modal' }) {
         // ⚠️⚠️ 账号行**必须复用 `renderAccountRow`**，不许在这里再写一份：
         //    单模型合并（账号 → 模型）的判据只有一处实现才可能两处同时正确。
         //    历史日树曾经因为「各写一份」漏掉过 `>1 → >0` 与 provider 类名两次修正。
-        (providerRow.accounts ?? []).length > 0
+        (providerRow.accounts ?? []).length > 0 && !isProviderCollapsed(collapsedKeys, dayRow.day + ':' + providerRow.provider)
           ? (providerRow.accounts ?? []).map((accountRow) => renderAccountRow(accountRow, ''))
           : [])))));
 
