@@ -249,7 +249,9 @@ export function entryTokenText(entry) {
   const kilo = Math.round(totalTokensOf(entry) / 1000);
   const rate = cacheHitRateOf(entry);
   const rateText = rate === undefined ? '-' : Math.round(rate * 100) + '%';
-  return kilo + 'K  ·  ' + rateText;
+  // ⚠️ 用不换行空格（\u00A0）撑间隔：HTML 会折叠连续普通空格，
+  //    写两个普通空格在界面上仍是一个空格（用户要「隔开一点」）。
+  return kilo + 'K\u00A0\u00A0·\u00A0\u00A0' + rateText;
 }
 
 /** 耗时格式化：<1s 显示毫秒，否则一位小数的秒。 */
