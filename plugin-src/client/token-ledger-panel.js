@@ -234,19 +234,22 @@ export function tokenSummaryTooltip(row) {
 }
 
 /**
- * 明细行的 token 格（**单行紧凑**：总token · 缓存命中率）。
+ * 明细行的 token 格（**单行紧凑**：整数K · 整数命中率）。
  *
- * 用户 2026-12-12 定案：TOKEN 列不再写「总处理 X」，改为
- * `425.06K · 98.8%` —— 总token 用**全量口径**（输入+缓存命中+输出，
- * 与 `totalTokensOf` 同值），命中率用 `cacheHitRateText`（没上报显示 `-`）。
- * 完整输入/输出/缓存拆分仍在悬停 tooltip（`tokenSummaryTooltip`）。
+ * 用户 2026-12-12 定案（二次收紧）：列内数字要干净 ——
+ * token 只显**整数 K**（`425K`），命中率只显**整数百分比**（`99%`）。
+ * 总token 用**全量口径**（输入+缓存命中+输出，与 `totalTokensOf` 同值）。
+ * 精确值与完整拆分保留在悬停 tooltip（`tokenSummaryTooltip`，**不改**）。
  *
  * ⚠️ 「没收到 usage」与「用了 0」必须区分：失败行/中断行显示 `—`
  * （0 会被读成「瞬间完成、没花 token」，`cline-request-log` 同约定）。
  */
 export function entryTokenText(entry) {
   if (entry?.usageReported !== true) return '—';
-  return formatTokenCount(totalTokensOf(entry)) + ' · ' + cacheHitRateText(entry);
+  const kilo = Math.round(totalTokensOf(entry) / 1000);
+  const rate = cacheHitRateOf(entry);
+  const rateText = rate === undefined ? '-' : Math.round(rate * 100) + '%';
+  return kilo + 'K · ' + rateText;
 }
 
 /** 耗时格式化：<1s 显示毫秒，否则一位小数的秒。 */

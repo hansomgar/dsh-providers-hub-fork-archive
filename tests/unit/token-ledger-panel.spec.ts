@@ -72,22 +72,22 @@ describe('tokenSummaryText / entryTokenText', () => {
 
   it('明细行：未收到 usage 显示 —，与「用了 0」严格区分', () => {
     expect(entryTokenText({ usageReported: false, inputTokens: 0, outputTokens: 0 })).toBe('—')
-    expect(entryTokenText({ usageReported: true, inputTokens: 0, outputTokens: 0 })).toBe('0 · -')
+    expect(entryTokenText({ usageReported: true, inputTokens: 0, outputTokens: 0 })).toBe('0K · -')
     expect(entryTokenText(null)).toBe('—')
     expect(entryTokenText(undefined)).toBe('—')
   })
 
-  it('★★★ 明细行单行紧凑：总token（全量）· 缓存命中率', () => {
-    // 真实验算行：输入 5,221 + 缓存命中 419,710 + 输出 127 = 425,058
+  it('★★★ 明细行单行紧凑：整数K · 整数命中率', () => {
+    // 真实验算行：输入 5,221 + 缓存命中 419,710 + 输出 127 = 425,058 → 425K；98.77% → 99%
     expect(entryTokenText({
       usageReported: true, inputTokens: 5221, cacheReadTokens: 419710, outputTokens: 127,
-    })).toBe('425.06K · 98.8%')
-    // 明确报了 0 命中 ⇒ 0.0%（不是 -）；小数量按千分位原样（不强行 K）
+    })).toBe('425K · 99%')
+    // 明确报了 0 命中 ⇒ 0%（不是 -）；1,010 → 1K
     expect(entryTokenText({ usageReported: true, inputTokens: 1000, cacheReadTokens: 0, outputTokens: 10 }))
-      .toBe('1,010 · 0.0%')
+      .toBe('1K · 0%')
     // 上游没上报缓存字段 ⇒ 命中率 -（不编造 0）
     expect(entryTokenText({ usageReported: true, inputTokens: 1000, outputTokens: 10 }))
-      .toBe('1,010 · -')
+      .toBe('1K · -')
   })
 })
 
