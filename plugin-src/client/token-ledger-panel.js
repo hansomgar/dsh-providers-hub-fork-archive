@@ -249,7 +249,7 @@ export function entryTokenText(entry) {
   const kilo = Math.round(totalTokensOf(entry) / 1000);
   const rate = cacheHitRateOf(entry);
   const rateText = rate === undefined ? '-' : Math.round(rate * 100) + '%';
-  return kilo + 'K · ' + rateText;
+  return kilo + 'K  ·  ' + rateText;
 }
 
 /** 耗时格式化：<1s 显示毫秒，否则一位小数的秒。 */
