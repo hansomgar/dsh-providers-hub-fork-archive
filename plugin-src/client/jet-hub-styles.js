@@ -1539,13 +1539,14 @@ const STYLES = `
 }
 .dim-jh-ledgerProviderName { min-width: 0; font-size: 11.5px; line-height: 17px; font-weight: 700; color: var(--dsw-alias-label-primary, #1f2329); overflow-wrap: anywhere; }
 .dim-jh-ledgerProviderSum { margin-left: auto; flex: none; font-size: 11px; line-height: 16px; font-variant-numeric: tabular-nums; color: var(--dsw-alias-label-tertiary, #8f959e); white-space: nowrap; }
-/* ── 供应商行首折叠箭头（2026-12-12）：▸ 折叠 / ▾ 展开 ──
-   仅本次打开期间记忆；刷新不重置（状态在组件 state，不在数据里）。 */
+/* ── 供应商行首折叠箭头（2026-12-12）：▶ 折叠 / ▼ 展开 ──
+   仅本次打开期间记忆；刷新不重置（状态在组件 state，不在数据里）。
+   ⚠️ 尺寸要够大（用户报障「箭头太小看不出来」）：20px 命中区 + 12px 实心三角。 */
 .dim-jh-ledgerCollapse {
-  flex: none; align-self: center; width: 16px; height: 16px; padding: 0;
+  flex: none; align-self: center; width: 20px; height: 20px; padding: 0;
   display: inline-flex; align-items: center; justify-content: center;
   background: transparent; border: none; border-radius: 4px; cursor: pointer;
-  font-size: 10px; line-height: 1; color: var(--dsw-alias-label-tertiary, #8f959e);
+  font-size: 12px; line-height: 1; color: var(--dsw-alias-label-secondary, #646a73);
 }
 .dim-jh-ledgerCollapse:hover { background: color-mix(in srgb, var(--dsw-alias-label-primary, #1f2329) 10%, transparent); color: var(--dsw-alias-label-primary, #1f2329); }
 

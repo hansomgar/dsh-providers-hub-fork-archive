@@ -4858,7 +4858,9 @@ function TokenLedgerPanel({ rpcCall, onClose, chrome = 'modal' }) {
   const [collapsedKeys, setCollapsedKeys] = React.useState([]);
   /**
    * 供应商行首的折叠箭头（实时卡与历史日树共用同一枚按钮工厂）。
-   * ▸ = 已折叠（点击展开）；▾ = 展开中（点击折叠）。
+   * ▶ = 已折叠（点击展开）；▼ = 展开中（点击折叠）。
+   * ⚠️ 用**实心**三角（▶/▼）而非小三角（▸/▾）：后者在 11px 行高里几乎看不见
+   *    （用户 2026-12-12 报障「箭头太小看不出来」）。
    */
   const collapseButton = (key) => React.createElement('button', {
     type: 'button',
@@ -4869,7 +4871,7 @@ function TokenLedgerPanel({ rpcCall, onClose, chrome = 'modal' }) {
       event.stopPropagation();
       setCollapsedKeys((prev) => toggleCollapsedIds(prev, key));
     },
-  }, isProviderCollapsed(collapsedKeys, key) ? '▸' : '▾');
+  }, isProviderCollapsed(collapsedKeys, key) ? '▶' : '▼');
   /**
    * 历史视图（第 4 期）：窗口 key（HISTORY_RANGES 的 key）+ 数据 + 加载态。
    *
